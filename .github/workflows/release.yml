@@ -186,6 +186,11 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          # tauri-action defaults this to 'true' so GitHub-hosted Macs get a
+          # Finder-styled DMG. That AppleScript times out with -1712 on this
+          # self-hosted runner when the screen is locked. 'false' lets the
+          # bundler see CI=true and pass --skip-jenkins to bundle_dmg.sh.
+          TAURI_BUNDLER_DMG_IGNORE_CI: ${{ matrix.self_hosted && 'false' || 'true' }}
         with:
           releaseId: ${{ needs.create-release.outputs.release_id }}
           includeUpdaterJson: true
