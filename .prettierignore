@@ -20,3 +20,6 @@ public/monaco-editor
 
 # Local scratch; never formatted or committed.
 .tmp
+
+# Vendored crate sources; do not reformat upstream files.
+src-tauri/patches/turso_sdk_kit
