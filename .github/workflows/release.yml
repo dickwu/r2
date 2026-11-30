@@ -72,21 +72,66 @@ jobs:
       contents: write
     strategy:
       fail-fast: false
+      # One physical MacBook runner: macOS jobs must not overlap.
       max-parallel: 1
       matrix:
         include:
           - platform: macos-latest
             args: --target aarch64-apple-darwin
+            runs-on: [self-hosted, macOS, ARM64, r2-mac]
+            self_hosted: true
           - platform: macos-latest
             args: --target x86_64-apple-darwin
+            runs-on: [self-hosted, macOS, ARM64, r2-mac]
+            self_hosted: true
           - platform: windows-latest
             args: ''
+            runs-on: windows-latest
           - platform: ubuntu-22.04
             args: ''
+            runs-on: ubuntu-22.04
 
-    runs-on: ${{ matrix.platform }}
+    runs-on: ${{ matrix.runs-on }}
     steps:
       - uses: actions/checkout@v5
+
+      - name: Prefer rustup cargo and a persistent target dir
+        if: matrix.self_hosted
+        run: |
+          mkdir -p "$HOME/actions-runner-r2/cache/cargo-target"
+          echo "CARGO_TARGET_DIR=$HOME/actions-runner-r2/cache/cargo-target" >> "$GITHUB_ENV"
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          echo "/opt/homebrew/bin" >> "$GITHUB_PATH"
+
+      - name: Use a temporary keychain for this job
+        if: matrix.self_hosted
+        run: |
+          set -euo pipefail
+          STATE="$HOME/actions-runner-r2/cache/keychain-restore.txt"
+          mkdir -p "$(dirname "$STATE")"
+          # If a previous job died mid-run, put the user keychain search list back first.
+          if [ -f "$STATE" ]; then
+            restore=()
+            while IFS= read -r p; do
+              [ -n "$p" ] && restore+=("$p")
+            done < "$STATE"
+            if [ "${#restore[@]}" -gt 0 ]; then
+              security list-keychains -d user -s "${restore[@]}"
+            fi
+            rm -f "$STATE"
+          fi
+          security list-keychains -d user | sed 's/^[[:space:]]*"//;s/"$//' > "$STATE"
+          KC="$RUNNER_TEMP/r2-ci-signing.keychain-db"
+          PASS=$(openssl rand -hex 32)
+          security create-keychain -p "$PASS" "$KC"
+          security set-keychain-settings -lut 21600 "$KC"
+          security unlock-keychain -p "$PASS" "$KC"
+          security list-keychains -d user -s "$KC"
+          # Do not use identities from the login keychain (this machine has a
+          # Developer ID for a different org). Match hosted-runner behavior: ad-hoc.
+          echo "APPLE_SIGNING_IDENTITY=-" >> "$GITHUB_ENV"
+          echo "R2_CI_KEYCHAIN=$KC" >> "$GITHUB_ENV"
+          echo "R2_CI_KEYCHAIN_STATE=$STATE" >> "$GITHUB_ENV"
 
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
@@ -99,6 +144,7 @@ jobs:
           targets: ${{ matrix.platform == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
 
       - name: Rust cache
+        if: ${{ !matrix.self_hosted }}
         uses: swatinem/rust-cache@v2
         with:
           workspaces: src-tauri -> target
@@ -111,7 +157,9 @@ jobs:
 
       - name: Install ffmpeg, cmake, and ninja (macOS)
         if: matrix.platform == 'macos-latest'
-        run: brew install ffmpeg pkg-config cmake ninja
+        run: |
+          export HOMEBREW_NO_AUTO_UPDATE=1
+          brew install ffmpeg pkg-config cmake ninja
 
       - name: Install dependencies (Windows)
         if: matrix.platform == 'windows-latest'
@@ -142,4 +190,26 @@ jobs:
           releaseId: ${{ needs.create-release.outputs.release_id }}
           includeUpdaterJson: true
           updaterJsonKeepUniversal: true
-          args: ${{ matrix.args }}
+          # Rust dialog 2.9.0 / fs 2.8.0 are git-patched for gtk-sys 0.19;
+          # matching JS packages are not on npm yet.
+          args: ${{ matrix.args }} --ignore-version-mismatches
+
+      - name: Restore login keychain search list
+        if: ${{ always() && matrix.self_hosted }}
+        run: |
+          set -euo pipefail
+          STATE="${R2_CI_KEYCHAIN_STATE:-$HOME/actions-runner-r2/cache/keychain-restore.txt}"
+          if [ -f "$STATE" ]; then
+            restore=()
+            while IFS= read -r p; do
+              [ -n "$p" ] && restore+=("$p")
+            done < "$STATE"
+            if [ "${#restore[@]}" -gt 0 ]; then
+              security list-keychains -d user -s "${restore[@]}"
+            fi
+            rm -f "$STATE"
+          fi
+          if [ -n "${R2_CI_KEYCHAIN:-}" ] && [ -f "${R2_CI_KEYCHAIN}" ]; then
+            security delete-keychain "$R2_CI_KEYCHAIN" || true
+          fi
+          rm -f "$RUNNER_TEMP"/r2-ci-signing.keychain-db || true
