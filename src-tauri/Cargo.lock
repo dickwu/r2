@@ -7995,8 +7995,6 @@ dependencies = [
 [[package]]
 name = "turso_sdk_kit"
 version = "0.9.0-pre.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5d9fc0ffbdd2c4dde0369005e9ac2b000c713bdc15b87e59ab072441e9cf6ca7"
 dependencies = [
  "bindgen 0.69.5",
  "env_logger",

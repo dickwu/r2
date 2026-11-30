@@ -123,3 +123,6 @@ opt-level = 3
 [patch.crates-io]
 tauri-plugin-dialog = { git = "https://github.com/tauri-apps/plugins-workspace", rev = "97ac49e8" }
 tauri-plugin-fs = { git = "https://github.com/tauri-apps/plugins-workspace", rev = "97ac49e8" }
+# See patches/README.md: drop turso_sdk_kit's VERSION resource so it does not
+# collide with tauri-build 2.8 compile_for_everything() on Windows cdylibs.
+turso_sdk_kit = { path = "patches/turso_sdk_kit" }
