@@ -208,7 +208,9 @@ jobs:
         run: echo "TAURI_SIGNING_PRIVATE_KEY length is ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' && 'SET' || 'EMPTY' }}"
 
       - name: Build Tauri app
-        run: bun tauri build ${{ matrix.args }}
+        # Rust dialog 2.9.0 / fs 2.8.0 come from a crates.io patch (gtk-sys 0.19
+        # for Tauri 2.13); the matching JS packages are not on npm yet (2.8.4 / 2.7.1).
+        run: bun tauri build --ignore-version-mismatches ${{ matrix.args }}
         env:
           CI: true
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
