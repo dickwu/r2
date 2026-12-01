@@ -218,3 +218,53 @@ jobs:
             security delete-keychain "$R2_CI_KEYCHAIN" || true
           fi
           rm -f "$RUNNER_TEMP"/r2-ci-signing.keychain-db || true
+
+      - name: Clean self-hosted build artifacts
+        if: ${{ always() && matrix.self_hosted }}
+        continue-on-error: true
+        run: |
+          set +e
+          echo "Disk before cleanup:"
+          df -h "$HOME" || true
+
+          # Workspace outputs. Do not touch shared tool caches outside the
+          # workspace (~/.cargo registry, rustup, bun cache).
+          rm -rf \
+            node_modules \
+            .next \
+            out \
+            dist \
+            public/file-viewer \
+            public/monaco-editor \
+            src-tauri/target \
+            src-tauri/binaries \
+            src-tauri/gen
+
+          # Packaged app/DMG artifacts live in CARGO_TARGET_DIR. Remove only
+          # those bundles; keep the Rust incremental compile cache.
+          target_dir="${CARGO_TARGET_DIR:-$HOME/actions-runner-r2/cache/cargo-target}"
+          if [ -d "$target_dir" ]; then
+            find "$target_dir" -type d -name bundle -print0 2>/dev/null |
+              while IFS= read -r -d '' b; do
+                rm -rf "$b"
+              done
+            find "$target_dir" \( -name '*.app' -o -name '*.dmg' -o -name '*.tar.gz' -o -name '*.sig' \) -print0 2>/dev/null |
+              while IFS= read -r -d '' f; do
+                rm -rf "$f"
+              done
+          fi
+
+          # Temp keychain / certificate files this job may have created.
+          if [ -n "${RUNNER_TEMP:-}" ]; then
+            rm -f \
+              "$RUNNER_TEMP"/r2-ci-signing.keychain-db \
+              "$RUNNER_TEMP"/*.p12 \
+              "$RUNNER_TEMP"/*.cer \
+              "$RUNNER_TEMP"/*.cert \
+              "$RUNNER_TEMP"/certificate* \
+              "$RUNNER_TEMP"/*keychain* || true
+          fi
+
+          echo "Disk after cleanup:"
+          df -h "$HOME" || true
+          exit 0
