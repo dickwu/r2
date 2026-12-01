@@ -1,0 +1,20 @@
+# `bun test` walks the whole working tree to find test files and keeps a file
+# descriptor open for every directory it visits. src-tauri/target (tens of
+# thousands of directories once cargo has run, or once the CI Rust cache is
+# restored) and node_modules push that past the process limit: on the hosted
+# macOS runners the walk dies with EMFILE / ProcessFdQuotaExceeded, and locally
+# the tests that spawn a child process (spawnSync) then get no stdout and fail.
+# Tests only live under scripts/ and src/, so skip every other tree.
+[test]
+pathIgnorePatterns = [
+  "node_modules/**",
+  "src-tauri/**",
+  ".git/**",
+  ".next/**",
+  ".build/**",
+  "dist/**",
+  "public/**",
+  "docs/**",
+  "images/**",
+  ".tmp/**",
+]
