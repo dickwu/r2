@@ -195,9 +195,7 @@ jobs:
           releaseId: ${{ needs.create-release.outputs.release_id }}
           includeUpdaterJson: true
           updaterJsonKeepUniversal: true
-          # Rust dialog 2.9.0 / fs 2.8.0 are git-patched for gtk-sys 0.19;
-          # matching JS packages are not on npm yet.
-          args: ${{ matrix.args }} --ignore-version-mismatches
+          args: ${{ matrix.args }}
 
       - name: Restore login keychain search list
         if: ${{ always() && matrix.self_hosted }}

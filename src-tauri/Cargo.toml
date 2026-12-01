@@ -27,8 +27,8 @@ tauri-plugin-os = "2"
 tauri-plugin-http = { version = "2.8.0", features = ["unsafe-headers"] }
 tauri-plugin-updater = "2"
 tauri-plugin-process = "2"
-tauri-plugin-dialog = "2"
-tauri-plugin-fs = "2"
+tauri-plugin-dialog = "2.9"
+tauri-plugin-fs = "2.8"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # Upload dependencies
@@ -116,13 +116,7 @@ opt-level = 3
 [profile.dev.package.libwebp-sys]
 opt-level = 3
 
-# LOCAL ONLY (uncommitted): tauri 2.13 / connector 0.17.11 need webkit2gtk 3
-# (gtk-sys 0.19). Published tauri-plugin-dialog 2.8.4 still depends on rfd 0.17
-# (gtk-sys 0.18), which Cargo cannot link alongside gtk-sys 0.19. The v2 branch
-# of plugins-workspace has dialog 2.9.0 (rfd 0.18) and fs 2.8.0, not yet on crates.io.
 [patch.crates-io]
-tauri-plugin-dialog = { git = "https://github.com/tauri-apps/plugins-workspace", rev = "97ac49e8" }
-tauri-plugin-fs = { git = "https://github.com/tauri-apps/plugins-workspace", rev = "97ac49e8" }
 # See patches/README.md: drop turso_sdk_kit's VERSION resource so it does not
 # collide with tauri-build 2.8 compile_for_everything() on Windows cdylibs.
 turso_sdk_kit = { path = "patches/turso_sdk_kit" }
