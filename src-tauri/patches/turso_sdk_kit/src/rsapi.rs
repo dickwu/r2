@@ -78,7 +78,7 @@ pub type ValueRef<'a> = turso_core::types::ValueRef<'a>;
 pub type Text = turso_core::types::Text;
 pub type TextRef<'a> = turso_core::types::TextRef<'a>;
 pub type Numeric = turso_core::Numeric;
-pub type NonNan = turso_core::NonNan;
+pub type Double = turso_core::Double;
 
 pub struct TursoLog<'a> {
     pub message: &'a str,
@@ -398,7 +398,7 @@ impl TursoDatabaseConfig {
                 "custom_types" => opts.with_custom_types(true),
                 "autovacuum" => opts.with_autovacuum(true),
                 "vacuum" => opts.with_vacuum(true),
-                "encryption" => opts.with_encryption(true),
+                "encryption" | "sync_encryption" => opts.with_encryption(true),
                 "attach" => opts.with_attach(true),
                 "multiprocess_wal" => opts.with_multiprocess_wal(true),
                 "without_rowid" => opts.with_without_rowid(true),
@@ -647,6 +647,9 @@ pub enum TursoError {
     NotAdb(String),
     Corrupt(String),
     IoError(std::io::ErrorKind, &'static str),
+    /// A value has the wrong type for the operation, as SQLITE_MISMATCH reports.
+    /// For example, an INTEGER PRIMARY KEY column set to a value that is not an integer.
+    Mismatch(String),
 }
 
 impl TursoStatusCode {
@@ -693,6 +696,7 @@ impl TursoError {
             TursoError::NotAdb(_) => capi::c::turso_status_code_t::TURSO_NOTADB,
             TursoError::Corrupt(_) => capi::c::turso_status_code_t::TURSO_CORRUPT,
             TursoError::IoError(..) => capi::c::turso_status_code_t::TURSO_IOERR,
+            TursoError::Mismatch(_) => capi::c::turso_status_code_t::TURSO_MISMATCH,
         }
     }
 }
@@ -709,7 +713,8 @@ impl Display for TursoError {
             | TursoError::Readonly(s)
             | TursoError::DatabaseFull(s)
             | TursoError::NotAdb(s)
-            | TursoError::Corrupt(s) => f.write_str(s),
+            | TursoError::Corrupt(s)
+            | TursoError::Mismatch(s) => f.write_str(s),
             TursoError::IoError(kind, op) => write!(f, "I/O error ({op}): {kind}"),
         }
     }
@@ -742,7 +747,9 @@ impl From<LimboError> for TursoError {
             }
             LimboError::Raise(_, e) => TursoError::Constraint(e.to_string()),
             LimboError::ConstraintViolation(violation) => TursoError::Constraint(violation.message),
+            e if e.is_constraint_failure() => TursoError::Constraint(e.to_string()),
             LimboError::Corrupt(e) => TursoError::Corrupt(e),
+            e @ LimboError::DatatypeMismatch => TursoError::Mismatch(e.to_string()),
             LimboError::NotADB => TursoError::NotAdb("file is not a database".to_string()),
             e @ (LimboError::DatabaseFull | LimboError::SequenceExhausted { .. }) => {
                 TursoError::DatabaseFull(e.to_string())
@@ -1005,6 +1012,12 @@ impl TursoDatabase {
                             "built-in encryption cannot be combined with an external page codec"
                                 .to_string(),
                         ));
+                    }
+                    // Core checks the cipher and the key only in Database::open_async, after the
+                    // file below is opened. Check them first, so that invalid options do not
+                    // leave a new, empty database file.
+                    if let Some(encryption) = &self.config.encryption {
+                        encryption.validate()?;
                     }
 
                     let mut open_flags = self.config.open_flags;
@@ -1349,16 +1362,7 @@ impl TursoConnection {
             .prepare(sql)
             .map_err(TursoError::from)
             .map_err(|error| self.map_sync_transient_error(error))?;
-        let handle: StatementHandle = Arc::new(Mutex::new(Some(statement)));
-        let stmt_id = self.track_stmt(&handle);
-        Ok(Box::new(TursoStatement {
-            concurrent_guard: self.concurrent_guard.clone(),
-            async_io: self.async_io,
-            sync_busy: self.sync_busy.clone(),
-            handle,
-            stmt_id,
-            stmts: self.stmts.clone(),
-        }))
+        Ok(self.new_statement(statement))
     }
 
     /// Prepare a statement from the provided SQL string and cache it for future use.
@@ -1378,17 +1382,8 @@ impl TursoConnection {
                     self.connection.get_pager(),
                     cached.query_mode,
                     0,
-                );
-                let handle: StatementHandle = Arc::new(Mutex::new(Some(statement)));
-                let stmt_id = self.track_stmt(&handle);
-                return Ok(Box::new(TursoStatement {
-                    concurrent_guard: self.concurrent_guard.clone(),
-                    async_io: self.async_io,
-                    sync_busy: self.sync_busy.clone(),
-                    handle,
-                    stmt_id,
-                    stmts: self.stmts.clone(),
-                }));
+                )?;
+                return Ok(self.new_statement(statement));
             }
         }
 
@@ -1409,16 +1404,7 @@ impl TursoConnection {
             .unwrap()
             .insert(sql_str.to_string(), cached);
 
-        let handle: StatementHandle = Arc::new(Mutex::new(Some(statement)));
-        let stmt_id = self.track_stmt(&handle);
-        Ok(Box::new(TursoStatement {
-            concurrent_guard: self.concurrent_guard.clone(),
-            async_io: self.async_io,
-            sync_busy: self.sync_busy.clone(),
-            handle,
-            stmt_id,
-            stmts: self.stmts.clone(),
-        }))
+        Ok(self.new_statement(statement))
     }
 
     /// prepares first SQL statement from the string and return prepared statement and position after the end of the parsed statement
@@ -1436,21 +1422,7 @@ impl TursoConnection {
             .map_err(TursoError::from)
             .map_err(|error| self.map_sync_transient_error(error))?
         {
-            Some((statement, position)) => {
-                let handle: StatementHandle = Arc::new(Mutex::new(Some(statement)));
-                let stmt_id = self.track_stmt(&handle);
-                Ok(Some((
-                    Box::new(TursoStatement {
-                        async_io: self.async_io,
-                        concurrent_guard: Arc::new(ConcurrentGuard::new()),
-                        sync_busy: self.sync_busy.clone(),
-                        handle,
-                        stmt_id,
-                        stmts: self.stmts.clone(),
-                    }),
-                    position,
-                )))
-            }
+            Some((statement, position)) => Ok(Some((self.new_statement(statement), position))),
             None => Ok(None),
         }
     }
@@ -1514,15 +1486,25 @@ impl TursoConnection {
         Arc::from_raw(value as *const Self)
     }
 
-    /// Register a statement handle and return its ID. The statement removes
-    /// itself from the registry on drop via its `stmt_id` + `stmts` ref.
-    fn track_stmt(&self, handle: &StatementHandle) -> usize {
-        let id = self.next_stmt_id.fetch_add(1, Ordering::Relaxed);
+    /// Wrap a prepared statement of this connection and register its handle.
+    /// The statement removes itself from the registry on drop via its
+    /// `stmt_id` + `stmts` ref. All statements of the connection share its
+    /// `concurrent_guard`, because they all change the state of one `Connection`.
+    fn new_statement(&self, statement: Statement) -> Box<TursoStatement> {
+        let handle: StatementHandle = Arc::new(Mutex::new(Some(statement)));
+        let stmt_id = self.next_stmt_id.fetch_add(1, Ordering::Relaxed);
         self.stmts
             .lock()
             .unwrap()
-            .insert(id, Arc::downgrade(handle));
-        id
+            .insert(stmt_id, Arc::downgrade(&handle));
+        Box::new(TursoStatement {
+            async_io: self.async_io,
+            concurrent_guard: self.concurrent_guard.clone(),
+            sync_busy: self.sync_busy.clone(),
+            handle,
+            stmt_id,
+            stmts: self.stmts.clone(),
+        })
     }
 }
 
@@ -1577,6 +1559,10 @@ pub struct TursoStatement {
 impl Drop for TursoStatement {
     fn drop(&mut self) {
         self.stmts.lock().unwrap().remove(&self.stmt_id);
+        let statement = self.handle.lock().unwrap().take();
+        if let Some(statement) = statement {
+            self.concurrent_guard.drop_statement(statement);
+        }
     }
 }
 
@@ -1829,6 +1815,9 @@ impl TursoStatement {
     }
     /// reset internal statement state and bindings
     pub fn reset(&mut self) -> Result<(), TursoError> {
+        // Resetting a running statement can roll back the transaction of the connection.
+        let guard = self.concurrent_guard.clone();
+        let _guard = guard.try_use()?;
         let mut handle = self.handle.lock().unwrap();
         let stmt = handle
             .as_mut()
@@ -1913,6 +1902,16 @@ mod tests {
                 c::turso_status_code_t::TURSO_CONSTRAINT
             ));
         }
+    }
+
+    #[test]
+    fn datatype_mismatch_has_its_own_status_code() {
+        let error = TursoError::from(LimboError::DatatypeMismatch);
+        assert!(
+            matches!(&error, TursoError::Mismatch(message) if message == "datatype mismatch"),
+            "{error:?}"
+        );
+        assert_eq!(error.to_capi_code(), c::turso_status_code_t::TURSO_MISMATCH);
     }
 
     #[test]
@@ -2285,6 +2284,88 @@ mod tests {
             errors.iter().all(|e| matches!(e, TursoError::Misuse(_))),
             "all errors must have Misuse code: {errors:?}"
         );
+    }
+
+    #[test]
+    pub fn test_db_statements_share_connection_guard() {
+        let db = TursoDatabase::new(TursoDatabaseConfig {
+            path: ":memory:".to_string(),
+            experimental_features: None,
+            async_io: false,
+            encryption: None,
+            vfs: IoBackend::Default,
+            io: None,
+            db_file: None,
+            page_codec: None,
+            open_flags: OpenFlags::default(),
+        });
+        assert!(!db.open().unwrap().is_io());
+        let conn = db.connect().unwrap();
+        conn.prepare_single("CREATE TABLE t (x)")
+            .unwrap()
+            .execute(None)
+            .unwrap();
+        let sql = "INSERT INTO t VALUES (1)";
+        let statements = [
+            conn.prepare_single(sql).unwrap(),
+            conn.prepare_cached(sql).unwrap(),
+            conn.prepare_cached(sql).unwrap(),
+            conn.prepare_first(sql).unwrap().unwrap().0,
+        ];
+        for mut stmt in statements {
+            // Another thread that uses the connection holds the guard during its call.
+            let token = conn.concurrent_guard.try_use().unwrap();
+            assert!(matches!(stmt.step(None), Err(TursoError::Misuse(_))));
+            assert!(matches!(stmt.execute(None), Err(TursoError::Misuse(_))));
+            assert!(matches!(stmt.reset(), Err(TursoError::Misuse(_))));
+            assert!(matches!(stmt.finalize(None), Err(TursoError::Misuse(_))));
+            drop(token);
+            assert_eq!(stmt.execute(None).unwrap().rows_changed, 1);
+            stmt.finalize(None).unwrap();
+        }
+    }
+
+    #[test]
+    pub fn test_db_statement_drop_defers_to_connection_guard() {
+        let db = TursoDatabase::new(TursoDatabaseConfig {
+            path: ":memory:".to_string(),
+            experimental_features: None,
+            async_io: false,
+            encryption: None,
+            vfs: IoBackend::Default,
+            io: None,
+            db_file: None,
+            page_codec: None,
+            open_flags: OpenFlags::default(),
+        });
+        assert!(!db.open().unwrap().is_io());
+        let conn = db.connect().unwrap();
+        conn.prepare_single("CREATE TABLE t (x)")
+            .unwrap()
+            .execute(None)
+            .unwrap();
+        let mut stmt = conn
+            .prepare_single("INSERT INTO t VALUES (1), (2) RETURNING x")
+            .unwrap();
+        assert_eq!(stmt.step(None).unwrap(), TursoStatusCode::Row);
+        assert!(conn.connection.is_in_write_tx());
+
+        // Another thread that uses the connection holds the guard during its call. It can
+        // wait for the dropping thread, for example for the Python GIL, so drop must not wait.
+        let token = conn.concurrent_guard.try_use().unwrap();
+        let (dropped_tx, dropped_rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            drop(stmt);
+            dropped_tx.send(()).unwrap();
+        });
+        dropped_rx
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("drop waited for the connection guard");
+        // The reset that ends the write transaction must not run during the other call.
+        assert!(conn.connection.is_in_write_tx());
+
+        drop(token);
+        assert!(!conn.connection.is_in_write_tx());
     }
 
     #[test]

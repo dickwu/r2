@@ -12,7 +12,7 @@
 [package]
 edition = "2021"
 name = "turso_sdk_kit"
-version = "0.9.0-pre.6"
+version = "0.9.0-pre.7"
 authors = ["the Turso authors"]
 build = "build.rs"
 autolib = false
@@ -21,6 +21,7 @@ autoexamples = false
 autotests = false
 autobenches = false
 description = "Low-level C ABI for building Turso language bindings. For Rust applications, use the `turso` crate instead."
+readme = "README.md"
 license = "MIT"
 repository = "https://github.com/tursodatabase/turso"
 
@@ -62,7 +63,7 @@ version = "0.3.20"
 features = ["env-filter"]
 
 [dependencies.turso_core]
-version = "0.9.0-pre.6"
+version = "0.9.0-pre.7"
 features = [
     "baseline",
     "conn_raw_api",
@@ -72,13 +73,13 @@ features = [
 default-features = false
 
 [dependencies.turso_ext]
-version = "0.9.0-pre.6"
+version = "0.9.0-pre.7"
 
 [dependencies.turso_sdk_kit_macros]
-version = "0.9.0-pre.6"
+version = "0.9.0-pre.7"
 
 [dependencies.turso_sqlite]
-version = "0.9.0-pre.6"
+version = "0.9.0-pre.7"
 
 [dev-dependencies.tempfile]
 version = "3.20.0"

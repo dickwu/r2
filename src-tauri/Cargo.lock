@@ -541,9 +541,9 @@ dependencies = [
 
 [[package]]
 name = "aws-sdk-sts"
-version = "1.129.0"
+version = "1.130.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "801a8310fa3cb59c4f74679421170c2a93b3e91ccb02f9e1305cc99f4dc5aaa6"
+checksum = "a08c6cd0304172f42fcfd618a606f26fd00bd6cab248bc22a492f6c821b31dd1"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
@@ -928,19 +928,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2af50177e190e07a26ab74f8b1efbfe2ef87da2116221318cb1c2e82baf7de06"
 
 [[package]]
-name = "bigdecimal"
-version = "0.4.11"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8fa3f3d8cbf4dffcfe4991de61d012bef509a409ecbe9dd41049bfe32b4d4653"
-dependencies = [
- "autocfg",
- "libm",
- "num-bigint",
- "num-integer",
- "num-traits",
-]
-
-[[package]]
 name = "bindgen"
 version = "0.69.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1157,9 +1144,9 @@ dependencies = [
 
 [[package]]
 name = "byteorder"
-version = "1.5.0"
+version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1fd0f2584146f6f2ef48085050886acf353beff7305ebd1ae69500e27c67f64b"
+checksum = "34fb07aac3b9f547c7af8dc897dfe73c10847b6c71130c364bdd7891d979c816"
 
 [[package]]
 name = "byteorder-lite"
@@ -2206,7 +2193,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -2749,7 +2736,7 @@ dependencies = [
  "gobject-sys",
  "libc",
  "system-deps 9.0.1",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -3170,6 +3157,7 @@ dependencies = [
  "http 1.5.0",
  "hyper 1.13.0",
  "hyper-util",
+ "log",
  "rustls 0.23.46",
  "rustls-native-certs",
  "tokio",
@@ -4439,16 +4427,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "num-bigint"
-version = "0.4.8"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c89e69e7e0f03bea5ef08013795c25018e101932225a656383bd384495ecc367"
-dependencies = [
- "num-integer",
- "num-traits",
-]
-
-[[package]]
 name = "num-conv"
 version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4463,15 +4441,6 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
-]
-
-[[package]]
-name = "num-integer"
-version = "0.1.47"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7ce2d95d4b3734dc35aa2f45e1aa22cd416814592a4f9d9205e11affd5b8e10b"
-dependencies = [
- "num-traits",
 ]
 
 [[package]]
@@ -5413,7 +5382,7 @@ dependencies = [
  "once_cell",
  "socket2 0.6.5",
  "tracing",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -5902,7 +5871,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.4.15",
- "windows-sys 0.59.0",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -5915,7 +5884,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.12.1",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -5937,6 +5906,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "48e13bd8c0e9365c43cfa5c9e8f9ad49d3c8444926c9aac819e0e4dc503c8fdf"
 dependencies = [
  "aws-lc-rs",
+ "log",
  "once_cell",
  "ring",
  "rustls-pki-types",
@@ -5985,7 +5955,7 @@ dependencies = [
  "security-framework",
  "security-framework-sys",
  "webpki-root-certs",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -7225,9 +7195,9 @@ dependencies = [
 
 [[package]]
 name = "tauri-plugin-http"
-version = "2.9.0"
+version = "2.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c278945f30912c8c32728265c66d16ca1b139509c4874d00579f5c8c5276605a"
+checksum = "7620ee481cef3c8a9a2ca25b30c430439e725b849bb6085fcb883ff7ed577136"
 dependencies = [
  "bytes",
  "cookie_store",
@@ -7441,7 +7411,7 @@ dependencies = [
  "getrandom 0.4.3",
  "once_cell",
  "rustix 1.1.6",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -7865,11 +7835,13 @@ dependencies = [
 
 [[package]]
 name = "turso"
-version = "0.9.0-pre.6"
+version = "0.9.0-pre.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5dd11f4a5be301eff04f7894ed8062260663efded2da27016f550558898474fd"
+checksum = "e56f3c3920f3452fcec0ab4bc666dc05192b7b3409f888d5fb8d41c475dbde4b"
 dependencies = [
+ "hyper-rustls 0.27.10",
  "mimalloc",
+ "rustls 0.23.46",
  "thiserror 2.0.21",
  "tracing",
  "tracing-subscriber",
@@ -7879,10 +7851,24 @@ dependencies = [
 ]
 
 [[package]]
-name = "turso_core"
-version = "0.9.0-pre.6"
+name = "turso_ast"
+version = "0.9.0-pre.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "30b02af98f9a6b265acffe2d170e999ff48f62a0349033ad74f2754734d1ef39"
+checksum = "08fb8fa21010be664f04ef3edbfa1f24d8f8c1723ff37d0dc3669ca507a29c31"
+dependencies = [
+ "bitflags",
+ "miette",
+ "strum",
+ "strum_macros",
+ "thiserror 2.0.21",
+ "turso_macros",
+]
+
+[[package]]
+name = "turso_core"
+version = "0.9.0-pre.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a2aac3ec01d4310e28a9820a2757e4f59c798c3b3d0339fb8d28723d85cea346"
 dependencies = [
  "aegis",
  "aes",
@@ -7891,7 +7877,6 @@ dependencies = [
  "antithesis_sdk",
  "arc-swap",
  "aristo",
- "bigdecimal",
  "bitflags",
  "branches",
  "bumpalo",
@@ -7918,7 +7903,6 @@ dependencies = [
  "libm",
  "loom",
  "miette",
- "num-bigint",
  "num-traits",
  "pack1",
  "parking_lot",
@@ -7946,9 +7930,9 @@ dependencies = [
  "thiserror 2.0.21",
  "tracing",
  "tracing-subscriber",
+ "turso_ast",
  "turso_ext",
  "turso_macros",
- "turso_parser",
  "twox-hash",
  "uncased",
  "uuid",
@@ -7957,9 +7941,9 @@ dependencies = [
 
 [[package]]
 name = "turso_ext"
-version = "0.9.0-pre.6"
+version = "0.9.0-pre.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "12959949a046a92827d8a3ece2d1764248f1f74e497dcdb321448313634ec1fd"
+checksum = "53bcb7de40117b027336b436f4f8d6ea408913df64d1d2dce5520baf7705bb2a"
 dependencies = [
  "chrono",
  "getrandom 0.4.3",
@@ -7968,9 +7952,9 @@ dependencies = [
 
 [[package]]
 name = "turso_macros"
-version = "0.9.0-pre.6"
+version = "0.9.0-pre.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e4f4ef4c8d6c2a0d4282efef579c531e1e656185fdc92dc77f800a45f85d1a84"
+checksum = "45b29da812aefbd81c1b7159aa44e1343e3cee64f945ff7db69e45d59c988242"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -7979,22 +7963,18 @@ dependencies = [
 
 [[package]]
 name = "turso_parser"
-version = "0.9.0-pre.6"
+version = "0.9.0-pre.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "01870b35650c2727f06e7dfdd54900f1ab2bb62d365279ba228dc1a53ab660c2"
+checksum = "c316eea72cc596f9a27e071e277ae811217ec2a96769c08f5fccc157ffcbb514"
 dependencies = [
- "bitflags",
  "memchr",
- "miette",
- "strum",
- "strum_macros",
- "thiserror 2.0.21",
+ "turso_ast",
  "turso_macros",
 ]
 
 [[package]]
 name = "turso_sdk_kit"
-version = "0.9.0-pre.6"
+version = "0.9.0-pre.7"
 dependencies = [
  "bindgen 0.69.5",
  "env_logger",
@@ -8011,9 +7991,9 @@ dependencies = [
 
 [[package]]
 name = "turso_sdk_kit_macros"
-version = "0.9.0-pre.6"
+version = "0.9.0-pre.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a38943d7595f272e6d7affdf5da7e8713a2441bc046202f27850db9b385bf59a"
+checksum = "4b236c3c09625e4c217bce621306e82d4c3d956a9b7bd9dd6d805c72b267ebad"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -8022,9 +8002,9 @@ dependencies = [
 
 [[package]]
 name = "turso_sqlite"
-version = "0.9.0-pre.6"
+version = "0.9.0-pre.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f4da37d56da5cf1b6572fd668c9acd593f6d1d46934dd059ff62831a39eddcc6"
+checksum = "c6dab351cfd4c28024fa1e80744354c80812e11ef62c4224e53c8f8cef3912c9"
 dependencies = [
  "turso_core",
  "turso_parser",
@@ -8032,15 +8012,16 @@ dependencies = [
 
 [[package]]
 name = "turso_sync_engine"
-version = "0.9.0-pre.6"
+version = "0.9.0-pre.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e065035404f4c169a8259b0f590c3fed4e0ed1a601a504d02af3b4d6a332b675"
+checksum = "c5510b5f8a2a99d508fc7e212f676cd07813c3bca9c2747a760a93a48a97b1f0"
 dependencies = [
  "aristo",
  "base64 0.22.1",
  "bytes",
  "crc32c",
  "genawaiter",
+ "getrandom 0.4.3",
  "http 1.5.0",
  "libc",
  "prost",
@@ -8057,9 +8038,9 @@ dependencies = [
 
 [[package]]
 name = "turso_sync_sdk_kit"
-version = "0.9.0-pre.6"
+version = "0.9.0-pre.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8becdcb37c5b1a6eefc3f86af101d9feb6763a321e20dda9ededbfb4e636a384"
+checksum = "337212809e30bc533c5ba05f1fc213753b4cd4ec981022366d2a61443900a2a9"
 dependencies = [
  "bindgen 0.69.5",
  "env_logger",
@@ -8673,7 +8654,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
