@@ -12,7 +12,7 @@
 [package]
 edition = "2021"
 name = "turso_sdk_kit"
-version = "0.9.0-pre.7"
+version = "0.9.0-pre.9"
 authors = ["the Turso authors"]
 build = "build.rs"
 autolib = false
@@ -63,7 +63,7 @@ version = "0.3.20"
 features = ["env-filter"]
 
 [dependencies.turso_core]
-version = "0.9.0-pre.7"
+version = "0.9.0-pre.9"
 features = [
     "baseline",
     "conn_raw_api",
@@ -73,13 +73,13 @@ features = [
 default-features = false
 
 [dependencies.turso_ext]
-version = "0.9.0-pre.7"
+version = "0.9.0-pre.9"
 
 [dependencies.turso_sdk_kit_macros]
-version = "0.9.0-pre.7"
+version = "0.9.0-pre.9"
 
 [dependencies.turso_sqlite]
-version = "0.9.0-pre.7"
+version = "0.9.0-pre.9"
 
 [dev-dependencies.tempfile]
 version = "3.20.0"

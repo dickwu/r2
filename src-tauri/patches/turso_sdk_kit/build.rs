@@ -1,4 +1,4 @@
-// Patched for r2 (turso_sdk_kit 0.9.0-pre.7).
+// Patched for r2 (turso_sdk_kit 0.9.0-pre.9).
 //
 // Upstream's build.rs compiles a Windows VERSIONINFO resource and emits
 // `cargo::rustc-link-arg-cdylib=.../turso_sdk_kit_version.res`. Cargo applies
