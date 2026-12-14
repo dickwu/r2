@@ -38,8 +38,8 @@
     "@tauri-apps/plugin-os": "^2.4.0",
     "@tauri-apps/plugin-process": "^2.4.0",
     "@tauri-apps/plugin-updater": "^2.14.1",
-    "@zumer/snapdom": "^3.10.0",
-    "antd": "^6.7.3",
+    "@zumer/snapdom": "^3.10.1",
+    "antd": "^6.7.4",
     "framer-motion": "^15.0.2",
     "i18next": "^27.2.12",
     "marked": "^18.4.1",
@@ -56,12 +56,12 @@
   "devDependencies": {
     "@laststance/tailwind-suggest-canonical-classes": "^0.1.2",
     "@tanstack/react-query-devtools": "^5.108.7",
-    "@tauri-apps/cli": "^2.13.0",
+    "@tauri-apps/cli": "^2.13.1",
     "@types/node": "^26.6.12",
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
-    "oxlint": "^1.97.0",
-    "prettier": "^3.10.2",
+    "oxlint": "^1.98.0",
+    "prettier": "^3.10.3",
     "prettier-plugin-tailwindcss": "^0.8.1",
     "typescript": "~7.0.2"
   }
