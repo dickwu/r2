@@ -21,9 +21,9 @@
   },
   "dependencies": {
     "@ant-design/icons": "^6.3.4",
-    "@aws-sdk/client-s3": "^3.1194.0",
-    "@aws-sdk/lib-storage": "^3.1194.0",
-    "@aws-sdk/s3-request-presigner": "^3.1194.0",
+    "@aws-sdk/client-s3": "^3.1195.0",
+    "@aws-sdk/lib-storage": "^3.1195.0",
+    "@aws-sdk/s3-request-presigner": "^3.1195.0",
     "@file-viewer/core": "3.4.2",
     "@file-viewer/react-full": "3.4.2",
     "@monaco-editor/react": "^4.7.0",
@@ -42,7 +42,7 @@
     "antd": "^6.7.4",
     "framer-motion": "^15.0.3",
     "i18next": "^27.2.16",
-    "marked": "^18.4.2",
+    "marked": "^18.4.4",
     "monaco-editor": "^0.58.0",
     "next": "^16.5.3",
     "postcss": "^8.5.35",
@@ -51,7 +51,7 @@
     "react-i18next": "^18.0.4",
     "react-virtuoso": "^4.18.27",
     "tailwindcss": "^4.3.5",
-    "zustand": "^5.1.0"
+    "zustand": "^5.1.1"
   },
   "devDependencies": {
     "@laststance/tailwind-suggest-canonical-classes": "^0.1.2",
@@ -60,7 +60,7 @@
     "@types/node": "^26.6.12",
     "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
-    "oxlint": "^1.98.0",
+    "oxlint": "^1.99.0",
     "prettier": "^3.10.3",
     "prettier-plugin-tailwindcss": "^0.8.1",
     "typescript": "~7.1.2"
