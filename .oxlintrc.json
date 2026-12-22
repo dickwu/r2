@@ -41,5 +41,7 @@
       }
     }
   ],
-  "rules": {}
+  "rules": {
+    "react/rules-of-hooks": "error"
+  }
 }
