@@ -1,40 +1,69 @@
 ---
 name: r2-release
 description: >
-  Publish a new release of the R2 Client desktop app and monitor CI.
-  Use when the user asks to "publish a release", "cut a release", "bump the version",
-  "release a new version", "check ci" after changes are committed, or
-  "write release notes" / "publish release notes".
-  Handles pre-flight checks, the shared release-notes entry in r2-home, version
-  bumping, git tagging, pushing, CI monitoring, and applying the notes to the GitHub
-  Release and latest.json with publish.sh, scripts/release-notes.ts, and the gh CLI.
+  Publish a new release of the R2 Client desktop app, from pre-flight checks to the
+  published GitHub Release, website changelog, and Homebrew cask. Use when the user asks
+  to "publish a release", "cut a release", "bump the version", "release a new version",
+  "发布", "发版", "check ci" after changes are committed, or "write release notes" /
+  "publish release notes". Also use it when a release run failed, hangs, or left a draft
+  release behind.
 ---
 
 # R2 Client Release Workflow
 
-The project has a `./publish.sh` script that handles the full release pipeline:
+1. Get CI green on `main`
+2. Write the release notes in r2-home
+3. Run `./publish.sh`, which tags the version and starts the Release workflow
+4. Wait for the draft release it builds
+5. Check the draft, then publish it
+6. Finish the website entry and confirm the follow-up jobs
 
-1. Validates version argument (patch/minor/major or explicit x.y.z)
-2. Checks that r2-home has a release-notes entry for the new version (missing = error)
-3. Checks for clean working tree (uncommitted changes = error)
-4. Updates `package.json`, `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml`, `src-tauri/Cargo.lock`
-5. Commits, creates annotated tag, pushes to origin — triggers GitHub Actions
+Installed apps are offered the update as soon as the draft is published, so do every check
+before step 5.
 
-## Release Notes Live in r2-home
+Plan for two to three hours, nearly all of it waiting: CI on `main` usually takes 35–60 minutes
+and the Release run one to two hours. Start the waits in the background and continue when they
+finish.
 
-One entry per version in r2-home's `data/releases.json`
-(`/Users/lifefarmer/opensource/r2-home`, or `$R2_HOME_DIR`) feeds four places:
+If the user only wants to know how CI is doing, use the commands in step 1 and stop there.
 
-- the website changelog (generated into `index.html` by `npm run build` in r2-home)
-- the public feed `https://r2.lifefarmer.ca/releases.json` and `/releases/<v>.json`,
-  which the app's update dialog, What's New notice, and Settings → Release notes read
-- the GitHub Release body
-- the `notes` field of the release's `latest.json` (the updater's fallback when the feed
-  can't be reached)
+## 1. Get CI green on `main`
 
-Write the entry **before** running `publish.sh` (it refuses to tag without one). Mark it
-`"draft": true` with `"date": null` until the release is out: the website hides drafts,
-but the feed carries them, so the update dialog has notes the moment CI publishes.
+The Release workflow builds the tagged commit without running any tests, and the commit
+that `publish.sh` pushes cancels a CI run still in progress on `main`. Tag only after CI has
+passed on the commit you are releasing.
+
+```bash
+git fetch origin && git status --short --branch      # on main, level with origin/main
+git log --oneline "$(git describe --tags --abbrev=0)"..HEAD
+grep -c 'patch.unused' src-tauri/Cargo.lock          # must print 0
+```
+
+- **Uncommitted changes**: `publish.sh` refuses a dirty tree, so commit them first. Read the
+  diff before you do. Dependency updates normally belong in the release; ask about anything
+  that looks unfinished.
+- **`patch.unused` found**: turso moved without its patch, and the Windows build will fail.
+  Fix it as `src-tauri/patches/README.md` describes.
+- **Gates**: run the ones in CLAUDE.md under "CI & Releases", then push and wait for CI.
+- **Windows**: if `src-tauri/**` changed since the last tag, also dispatch the native Windows
+  tests (about 20 minutes) and tag only after they pass. CI only compiles them, and the Release
+  workflow does not look at them.
+
+```bash
+gh run list --commit "$(git rev-parse HEAD)"
+gh run watch <run-id> --exit-status --interval 60
+gh workflow run windows-native.yml --ref main
+```
+
+## 2. Write the release notes in r2-home
+
+One entry per version in `data/releases.json` of r2-home
+(`/Users/lifefarmer/opensource/r2-home`, or `$R2_HOME_DIR`) feeds the website changelog, the
+feed the app reads (`https://r2.lifefarmer.ca/releases.json`), the GitHub Release body, and
+the `notes` in `latest.json`, the updater's fallback.
+
+Add it at the top of the list, as a draft without a date. The website hides drafts but the
+feed carries them, so the update dialog has its notes the moment the release is out.
 
 ```json
 {
@@ -51,87 +80,111 @@ but the feed carries them, so the update dialog has notes the moment CI publishe
 }
 ```
 
-Build the notes from the commits since the last tag (`git log --oneline <prev-tag>..HEAD --no-merges`),
-written for users: what changed for them, one line each, no commit prefixes. Omit empty groups.
-Then in r2-home run `npm run build` and commit. Preview the GitHub body from r2 with
-`bun scripts/release-notes.ts <version>`.
-
-## Pre-flight: Ensure Clean Working Tree
-
-`publish.sh` requires a clean working directory. Any uncommitted changes must be
-committed **before** running the script.
+Work from the commits since the last tag, and take version numbers from the diff of
+`package.json` and `src-tauri/Cargo.lock`. Write for users: what changed for them, one line
+each, no commit prefixes, in the first person like the latest entries. Leave out empty groups
+and changes nobody using the app would notice.
 
 ```bash
-git status --short
+# in r2-home
+npm run build && npm run check
+git add data public && git commit -m "docs: draft <version> release notes" && git push
+
+# in r2: preview the GitHub Release body
+bun scripts/release-notes.ts <version>
 ```
 
-If there are uncommitted changes, commit them first with an appropriate conventional
-commit message, then proceed.
+Pushing r2-home's `main` deploys the website.
 
-## Running the Release
+## 3. Run `publish.sh`
 
-`publish.sh` accepts: `patch`, `minor`, `major`, or an explicit `x.y.z` version.
-Default to `patch` unless the user specifies otherwise.
+The two macOS builds run on a MacBook, so first check that its runner is online:
 
 ```bash
-# Show current version and bump examples
-./publish.sh
-
-# Run the release (replace <arg> with patch/minor/major/x.y.z)
-./publish.sh <arg>
+gh api repos/dickwu/r2/actions/runners --jq '.runners[] | [.name, .status] | @tsv'
 ```
 
-The script handles all version arithmetic, file updates, git commit, tag creation,
-and push — do NOT duplicate any of that logic manually.
-
-## Checking CI After Push
-
-After the script exits successfully, immediately check CI:
+Use `patch` unless the user asked for something else:
 
 ```bash
-gh run list --limit 5
+./publish.sh patch        # or minor, major, x.y.z; no argument prints the current version
 ```
 
-Two workflows trigger per release:
+It checks for a clean tree and the r2-home entry, sets the version in `package.json`,
+`tauri.conf.json`, `Cargo.toml` and `Cargo.lock`, commits, tags `v<version>`, and pushes both.
+It does not check the branch, so run it on `main`. Leave all of these steps to the script.
 
-- **CI** (branch push on `main`) — cross-platform build validation
-- **Release** (tag push `v*`) — builds + signs artifacts + publishes GitHub draft release
-
-Platforms built: macOS arm64, macOS x64, Windows, Ubuntu (Linux).
-
-### Monitoring
+## 4. Wait for the draft release
 
 ```bash
-# Watch a specific run to completion (blocks until done)
-gh run watch <run-id> --exit-status
-
-# Quick status poll (useful for long builds — poll every ~2 min)
-gh run list --limit 4
+gh run list --workflow release.yml --limit 1
+gh run watch <run-id> --exit-status --interval 60
 ```
 
-Tauri cross-platform builds typically take **7-15 minutes**.
+The jobs run one at a time: macOS arm64, macOS x64, Windows, Ubuntu. If the runner is the Mac
+you are working on (`~/actions-runner-r2` exists), keep it awake with `caffeinate -i` and hold
+off heavy local builds until both macOS jobs are done.
 
-### Reporting Status
+About three releases in ten have needed a rerun; see "When something goes wrong".
 
-When both runs reach `completed success`, report:
-
-- CI run: status + duration
-- Release run: status + duration
-- Release URL: `https://github.com/dickwu/r2/releases/tag/v<version>`
-
-## Release Notes
-
-After CI succeeds the Release workflow has created a **draft** release with artifacts.
-Apply the shared notes and publish it:
+## 5. Check the draft, then publish it
 
 ```bash
-# Writes the release body and latest.json notes, then publishes the draft release
+gh release view v<version> --json isDraft,assets --jq '[.isDraft, (.assets | length)] | @tsv'
+gh release download v<version> --pattern latest.json --output - | jq -r '.platforms | keys[]'
+```
+
+Expect a draft with 17 assets, and `darwin-aarch64`, `darwin-x86_64`, `linux-x86_64` and
+`windows-x86_64` among the platforms. A platform missing there gets no update, and the
+Homebrew job records a checksum for whatever it downloads, even an error page.
+
+```bash
+# writes the release body and the latest.json notes, then publishes the draft
 bun scripts/release-notes.ts <version> --apply --publish
 ```
 
-Then finish the r2-home entry: set `"date"` to the release day (YYYY-MM-DD), remove
-`"draft"`, run `npm run build`, commit, and push r2-home `main` (pushing deploys the site,
-so the changelog, `latest` in the feed, and the version on the page all move together).
+It warns that the entry "is still marked draft". That is expected at this point.
 
-To fix notes after the fact, edit the entry in r2-home, push the site, and rerun
-`bun scripts/release-notes.ts <version> --apply`.
+## 6. Finish
+
+1. In r2-home, set `"date"` to the day the release was published, in UTC-5
+   (`gh release view v<version> --repo dickwu/r2 --json publishedAt`), and remove `"draft"`. Then run `npm run build && npm run check`, commit as
+   `releases: <version> is out`, and push.
+2. Confirm the rest:
+
+```bash
+gh run list --workflow homebrew.yml --limit 1        # updates the cask in dickwu/homebrew-tap
+curl -s https://r2.lifefarmer.ca/releases.json | jq -r .latest    # allow a few minutes
+gh run list --workflow ci.yml --branch main --limit 1
+```
+
+Report the version and release URL (`https://github.com/dickwu/r2/releases/tag/v<version>`),
+how long the Release run took, any reruns and why, and the state of the Homebrew cask, the
+website, and CI.
+
+## When something goes wrong
+
+- **A job failed for a reason outside the code, or hangs** (Ubuntu's `apt` step and the macOS
+  jobs have both done this): cancel the run if it hangs, then rerun only what failed. Finished
+  platforms keep their assets.
+
+  ```bash
+  gh run cancel <run-id>
+  gh run rerun <run-id> --failed
+  ```
+
+  Do not rerun all jobs. The workflow looks its release up by tag, which does not find drafts,
+  so it would create a second one.
+
+- **The macOS jobs stay queued**: the runner is offline. They start by themselves once the
+  MacBook is awake and the runner service is up (`cd ~/actions-runner-r2 && ./svc.sh start`).
+- **The code needs a fix after tagging**: leave the tag where it is and release the next patch
+  version, as 0.3.25 did after 0.3.24. Cancel the run, delete the draft with
+  `gh release delete v<version>`, change the version of the r2-home entry, and go back to
+  step 1.
+- **The notes are wrong after publishing**: edit the entry in r2-home, build, push, and rerun
+  `bun scripts/release-notes.ts <version> --apply`.
+- **The Homebrew cask was not updated**: `gh workflow run homebrew.yml -f tag=v<version>`.
+
+<!-- ../r2-release.skill is a zip of this folder. After editing, repack it from .claude/skills:
+     rm r2-release.skill && zip -rX r2-release.skill r2-release -->
