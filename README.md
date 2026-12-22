@@ -16,15 +16,19 @@
 - Browse and manage files in S3-compatible buckets
 - Upload files and folders with resumable multipart uploads
 - **File Preview** - Preview files directly in the app:
-  - **Images**: jpg, jpeg, png, gif, webp, svg, bmp, ico
-  - **Videos**: mp4, webm, ogg, mov, m4v
-  - **PDFs**: Full PDF viewer with page navigation
+  - **Images**: jpg, jpeg, png, gif, webp, svg, bmp, ico, avif
+  - **Videos**: mp4, webm, ogv, mov, m4v
+  - **Audio**: mp3, wav, ogg, m4a, flac, aac, opus
+  - **Documents and more**: PDF, Office files, archives, CAD drawings, 3D models, e-books, e-mail, and design files
   - **Text/Code**: Syntax-highlighted viewer with Monaco Editor supporting:
     - Code: js, ts, jsx, tsx, css, scss, less, html, vue, svelte
     - Config: json, yaml, yml, toml, xml, ini, env
     - Documents: txt, md, markdown, rst, log
     - Scripts: sh, bash, zsh, fish, ps1, bat, cmd
     - Data: csv, sql
+- **File Editing** - Edit files in the app and save them back to the bucket (a save first checks that nobody changed the object in the meantime):
+  - Text and code in Monaco Editor, Markdown with a live preview, JSON with validation, and CSV/TSV as a table
+  - Rotate, flip, and crop PNG, JPEG, and WebP images
 - **Batch Operations** - Multi-select files and folders for:
   - **Batch Download** - Download multiple files with progress tracking, pause/resume support
   - **Batch Move** - Move files to different folders with folder tree picker
@@ -33,7 +37,7 @@
 - **Cross-Account Transfer** - High-performance file transfer between different accounts/providers:
   - Transfer files between R2, AWS S3, MinIO, and RustFS
   - Server-side copy when possible (same provider)
-  - Streaming transfer with no temp files for cross-provider moves
+  - Streaming transfer for cross-provider moves; only parts over 128 MB are buffered on disk
   - Parallel multipart uploads for large files (4 concurrent parts)
   - Up to 5 concurrent transfers
   - Real-time progress tracking with speed display
@@ -45,10 +49,12 @@
   - NFS mount served by the app itself — no macFUSE, WinFsp, or kernel extensions
   - Manage every active mount from Settings → Mounts
   - Works with all providers (R2, AWS S3, MinIO, RustFS)
-  - macOS mounts instantly with no extra software; Linux needs nfs-utils; Windows support is planned
+  - macOS mounts instantly with no extra software; Linux needs nfs-utils; Windows (Pro/Enterprise) needs the "Client for NFS" feature and mounts to a drive letter
   - All mounts are removed automatically when the app quits
 - Video thumbnail generation (ffmpeg is bundled with the app — no separate install needed)
 - Copy signed or public URLs to clipboard (provider-aware link building)
+- List, grid, and Finder-style column views
+- Interface in English, Simplified Chinese, Hindi, Spanish, and Japanese
 - Dark mode support
 - Auto-updates
 - One-click "Report a problem" that opens a pre-filled GitHub issue draft with app version, OS, and the last 5 minutes of app errors (access keys and secrets redacted; you review it and nothing is filed until you press Submit)
@@ -75,7 +81,7 @@ Download the latest release for your platform from the [Releases page](https://g
 
 ### Required
 
-- [Node.js](https://nodejs.org/) (v18+)
+- [Node.js](https://nodejs.org/) (v22.12+)
 - [Bun](https://bun.sh/) - Package manager
 - [Rust](https://www.rust-lang.org/tools/install) - For Tauri backend
 
@@ -110,6 +116,9 @@ rm -rf ~/Library/Saved\ Application\ State/com.lifefarmer.r2.savedState/
 # Install dependencies
 bun install
 
+# Fetch the bundled ffmpeg (once per clone)
+bun run ffmpeg:fetch
+
 # Run development server
 bun run tauri dev
 ```
@@ -119,7 +128,7 @@ bun run tauri dev
 [tauri-connector](https://github.com/dickwu/tauri-connector) is integrated for AI-assisted debugging and testing. It provides DOM inspection, element interaction, screenshots, and console log access via CLI or MCP server.
 
 ```bash
-# Start with connector enabled (pinned ports: WS 9568, MCP 9567 — see .mcp.json)
+# Start with connector enabled (pinned ports: WS 9568, MCP 9567)
 bun run tauri:dev
 
 # CLI commands (after app is running)
@@ -135,8 +144,8 @@ Install the CLI: `cargo install connector-cli`
 ## Build
 
 ```bash
-# Build for production
-bun run tauri build
+# Build for production (--no-sign: only CI has the updater signing key)
+bun run tauri build --no-sign
 ```
 
 ### Cross-compiling for Windows (from macOS/Linux)
@@ -161,7 +170,7 @@ cargo xwin setup
 rustup target add x86_64-pc-windows-msvc
 
 # Build for Windows
-bun run tauri build --runner cargo-xwin --target x86_64-pc-windows-msvc
+bun run tauri build --no-sign --runner cargo-xwin --target x86_64-pc-windows-msvc
 ```
 
 Note: Cross-compilation is experimental. For production builds, consider using GitHub Actions or a Windows VM.
@@ -192,17 +201,17 @@ Note: Cross-compilation is experimental. For production builds, consider using G
      - Endpoint (scheme + host/port)
      - Force Path Style is always enabled (not configurable)
 4. Click "Load" to fetch available buckets, or manually add bucket names
-5. Configure public domain per bucket (optional, R2/AWS only)
+5. Configure public domain per bucket (optional)
 
 Endpoint/Domain Tips
 
 - Endpoint and domain inputs accept full URLs (scheme + host) and normalize automatically.
-- For R2/AWS public domains, you can select http/https explicitly.
+- For public domains, you can select http/https explicitly.
 
 ### Managing Multiple Accounts
 
-- Sidebar - Shows all configured accounts with token/bucket counts
-- Click account - Opens drawer with all tokens and buckets for that account
+- Sidebar - Shows all configured accounts with bucket counts
+- Click account - Expands or collapses its tokens and buckets
 - Click bucket - Switches to that bucket
 - Context menu - Edit or delete accounts/tokens
 - Collapse sidebar - Click the collapse icon to minimize to icon-only view
@@ -227,11 +236,11 @@ Transfers are queued (up to 5 concurrent), and same-provider transfers prefer se
 Mount any bucket to a local folder and work with it like a normal disk:
 
 1. Open the bucket's menu in the sidebar (⋯) → Mount as local drive.
-2. Pick a local folder (defaults to `~/CloudMounts/<bucket>`). Mounts are writable by default — turn off "Allow changes" for a read-only mount.
+2. Pick a local folder (defaults to `~/CloudMounts/<bucket>`; on Windows, a free drive letter). Mounts are writable by default — turn off "Allow changes" for a read-only mount.
 3. Use the folder in Finder / your file manager: open, copy, save, rename, and delete files. Changes upload to the bucket in the background a moment after you finish writing.
 4. Manage active mounts in Settings → Mounts (reveal, unmount), or from the bucket menu. All mounts are removed when the app quits.
 
-How it works: the app runs a small NFSv3 server on `127.0.0.1` and mounts it with your OS's built-in NFS client — no macFUSE, WinFsp, or kernel extensions required. Renaming or moving files inside a mount is done server-side in the bucket (no re-upload), the same way the app's own move works. Note: like any local mount, while a bucket is mounted its files are readable — and, for writable mounts, changeable — by other apps on your machine; the server is never reachable from the network.
+How it works: the app runs a small NFSv3 server on a loopback address (`127.0.0.1`, or `127.88.x.y` on Windows) and mounts it with your OS's built-in NFS client — no macFUSE, WinFsp, or kernel extensions required. Renaming or moving files inside a mount is done server-side in the bucket (no re-upload), the same way the app's own move works. Note: like any local mount, while a bucket is mounted its files are readable — and, for writable mounts, changeable — by other apps on your machine; the server is never reachable from the network.
 
 Good to know for writable mounts:
 
@@ -244,7 +253,7 @@ Platform notes:
 
 - macOS - Mounts instantly; no extra software, no sudo.
 - Linux - Requires `nfs-utils` (or `nfs-common`). If your distro needs root for NFS mounts, the app shows the exact `sudo mount` command to run once in a terminal.
-- Windows - Not supported yet; planned for a future release.
+- Windows - Requires Windows Pro or Enterprise with the "Client for NFS" feature turned on (Windows Features → Services for NFS → Client for NFS). Buckets mount to a drive letter. Use ASCII file names: Windows' NFS client does not handle most other characters reliably. The app enforces read-only mode, so Explorer still shows the drive as writable.
 
 ### Getting API Credentials
 
@@ -269,9 +278,9 @@ MinIO / RustFS
 
 Account configurations are stored locally in a SQLite database:
 
-- macOS: `~/Library/Application Support/r2/uploads-turso.db`
-- Windows: `%APPDATA%\r2\uploads-turso.db`
-- Linux: `~/.local/share/r2/uploads-turso.db`
+- macOS: `~/Library/Application Support/com.lifefarmer.r2/uploads-turso.db`
+- Windows: `%APPDATA%\com.lifefarmer.r2\uploads-turso.db`
+- Linux: `~/.local/share/com.lifefarmer.r2/uploads-turso.db`
 
 ## Tech Stack
 

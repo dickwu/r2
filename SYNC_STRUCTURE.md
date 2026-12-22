@@ -1,97 +1,102 @@
 # Sync Structure
 
-## Overview
+How a bucket's contents get into the local SQLite cache, and from there into the UI. The cache lets
+folders open at once, backs search, and gives every folder a size and file count.
 
-The sync pipeline builds a local SQLite cache of bucket contents so the UI can browse quickly,
-calculate folder sizes, and show per-folder aggregates. Sync is **per account + bucket** and
-never mixes data across accounts.
+It is scoped per **account + bucket** and never mixes data across accounts. Changing an account's
+endpoint or credentials starts that account's cache over.
 
-## Frontend Flow (React)
+## Opening a folder
 
-- `useFilesSync` orchestrates sync lifecycle and listens for progress events.
-- `syncBucket` in `src/app/lib/r2cache.ts` routes to the active provider adapter.
-- `SyncOverlay` and `SyncProgress` render the phase and progress from `syncStore`.
-- `useR2Files` loads folder listings from the local cache once sync is complete.
+`useR2Files` (and `useFolderColumns` for the column view) call `loadFolderItems` in
+`src/app/utils/folderItems.ts`:
 
-Relevant files:
+1. `get_prefix_cache_page` returns the cached rows, up to 1,000 at a time, when the cache is known to
+   be complete for that folder: its own last listing finished, or a finished whole-bucket sync covers
+   it.
+2. Unless those rows are fresh, `list_prefix_stream` lists the prefix from the provider and sends each
+   page as a `folder-page` event. Fresh means listed or synced less than 60 seconds ago, with no
+   change to the folder since.
+3. A listing that finishes replaces the folder's cached rows and marks them complete, unless something
+   was changed in the folder through the app meanwhile. The next open then lists it again.
 
-- `src/app/hooks/useFilesSync.ts`
-- `src/app/lib/r2cache.ts`
-- `src/app/stores/syncStore.ts`
-- `src/app/components/SyncOverlay.tsx`
-- `src/app/components/status-bar-parts/SyncProgress.tsx`
-- `src/app/hooks/useR2Files.ts`
+## Syncing the whole bucket
 
-## Backend Flow (Tauri)
+`useFilesSync` calls `start_background_sync` when a bucket opens and on refresh:
 
-Each provider exposes a `sync_*_bucket` command:
+1. All objects are listed into `cached_files_staging`. RustFS is walked prefix by prefix, the other
+   providers with one flat listing. On RustFS a prefix below the root that cannot be listed is
+   skipped and recorded; any other listing failure fails the sync.
+2. One transaction replays the writes made in the app during the scan, swaps the result into
+   `cached_files`, rebuilds `directory_tree`, and updates `sync_meta`. Folders re-listed during the
+   scan keep their newer rows.
+3. Progress goes to `syncStore.backgroundSync`, which `SyncBanner`, `BucketStats` and the search
+   notice in `page.tsx` show.
 
-- `src-tauri/src/commands/r2_commands.rs`
-- `src-tauri/src/commands/aws_commands.rs`
-- `src-tauri/src/commands/minio_commands.rs`
-- `src-tauri/src/commands/rustfs_commands.rs`
+Until that transaction commits, the UI keeps reading the previous contents. Every run has an id:
+leaving the bucket cancels the run, and events from an older run are ignored. An endpoint gets at most
+four listings at a time and a background sync at most three of them, so opening a folder does not wait
+for a sync.
 
-The command runs the same 3 phases:
+## Changes made in the app
 
-1. **Fetching**: list all objects from the provider.
-2. **Storing**: write files into SQLite (`cached_files`).
-3. **Indexing**: build folder aggregates in `directory_tree`.
+Uploads, saves, deletes, renames and moves update the cached rows and `directory_tree` themselves
+(`update_cache_after_*` in `src-tauri/src/commands/{upload,delete,move}_cache.rs`). A background
+Move task only marks the touched folders for re-listing. None of these may restart a whole-bucket
+sync. A write during a sync is also journaled, so step 2 above cannot undo it.
 
-## Events and Phases
+## Events
 
-The backend emits progress events consumed by `useFilesSync`:
+| Event                       | Meaning                                                       |
+| --------------------------- | ------------------------------------------------------------- |
+| `folder-page`               | One page of an opened folder's listing                        |
+| `background-sync-progress`  | Objects and bytes listed so far, at most one event per 150 ms |
+| `background-sync-complete`  | Final totals and any skipped prefixes                         |
+| `background-sync-cancelled` | The run was stopped; the previous contents stay               |
+| `background-sync-error`     | The run failed; the previous contents stay                    |
 
-- `sync-phase`: `fetching` → `storing` → `indexing` → `complete`
-- `sync-progress`: number of objects fetched so far
-- `indexing-progress`: `{ current, total }` during tree build
+## Tables
 
-## Data Model (SQLite)
+| Table                      | Holds                                                                                     |
+| -------------------------- | ----------------------------------------------------------------------------------------- |
+| `cached_files`             | One row per object                                                                        |
+| `cached_files_staging`     | The objects the running whole-bucket sync has listed so far                               |
+| `directory_tree`           | Size and file count per folder                                                            |
+| `sync_meta`                | When the last completed whole-bucket sync started, and its file count                     |
+| `sync_mutation_journal`    | Writes made in the app while a sync runs                                                  |
+| `cache_scopes`             | The account configuration the cache belongs to, so late results of an old one are refused |
+| `bucket_content_revisions` | A counter per bucket that changes with its cached contents                                |
 
-Stored in `src-tauri/src/db/file_cache.rs`:
+The code is in `src-tauri/src/commands/lazy_sync.rs`, `src-tauri/src/db/file_cache.rs` and
+`src-tauri/src/db/cache_scope.rs`.
 
-- `cached_files`: one row per object (bucket + account scoped)
-- `directory_tree`: aggregated folder stats for quick listing
-- `sync_meta`: last sync timestamp and file count
-
-## Sequence Diagram
-
-```mermaid
-sequenceDiagram
-participant UI as UI
-participant SyncHook as UseFilesSync
-participant Adapter as ProviderAdapter
-participant Tauri as SyncCommand
-participant DB as SQLite
-
-UI->>SyncHook: refresh()
-SyncHook->>Adapter: syncBucket(config)
-Adapter->>Tauri: sync_*_bucket
-Tauri->>Tauri: list_all_objects_recursive
-Tauri->>DB: store_all_files
-Tauri->>DB: build_directory_tree
-Tauri-->>SyncHook: emit sync-phase/progress
-SyncHook->>UI: update syncStore
-```
-
-## Data Flow Diagram
+## Data flow
 
 ```mermaid
 flowchart TD
-UI[UI] --> SyncHook[useFilesSync]
-SyncHook --> Adapter[ProviderAdapter]
-Adapter --> SyncCommand["sync_*_bucket"]
-SyncCommand --> Fetch[fetch_objects]
-SyncCommand --> Store[store_all_files]
-SyncCommand --> Index[build_directory_tree]
-Store --> CachedFiles[cached_files]
-Store --> SyncMeta[sync_meta]
-Index --> DirTree[directory_tree]
-SyncCommand --> SyncEvents["sync-phase/sync-progress"]
-SyncEvents --> SyncStore[syncStore]
-SyncStore --> UI
+  Open[Open a folder] --> Cached[get_prefix_cache_page]
+  Cached -->|complete| UI[Folder view]
+  Cached -->|not fresh| Stream[list_prefix_stream]
+  Stream -->|folder-page| UI
+  Stream --> Files[(cached_files)]
+  Bucket[Open or refresh a bucket] --> Sync[start_background_sync]
+  Sync --> Staging[(cached_files_staging)]
+  Staging -->|one transaction| Files
+  Staging -->|one transaction| Tree[(directory_tree)]
+  Sync -->|background-sync-*| Store[syncStore.backgroundSync]
+  Write[Upload, save, delete, rename, move] --> Files
+  Write --> Tree
+  Files --> Cached
+  Tree --> Sizes[Folder sizes and bucket stats]
 ```
 
-## Notes on Cross-Account Transfers
+## Moving data between accounts
 
-Sync only caches a **single account + bucket**. For cross-account data movement,
-use the Move workflow (Batch Move / Move Tasks), which has its own queue and progress UI.
+Sync only caches one account and bucket at a time. To move or copy objects between accounts, use Batch
+Move and Move Tasks, which have their own queue and progress UI.
+
+## Old pipeline
+
+`syncBucket`, the `sync_bucket` and `sync_*_bucket` commands, and the `sync-phase`, `sync-progress` and
+`indexing-progress` events are left over from an earlier design and have no caller. Do not build on
+them.

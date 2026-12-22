@@ -16,15 +16,19 @@
 - Explora y gestiona archivos en buckets compatibles con S3
 - Sube archivos y carpetas con cargas multiparte reanudables
 - **Vista previa de archivos** - Previsualiza archivos directamente en la aplicación:
-  - **Imágenes**: jpg, jpeg, png, gif, webp, svg, bmp, ico
-  - **Vídeos**: mp4, webm, ogg, mov, m4v
-  - **PDF**: visor de PDF completo con navegación por páginas
+  - **Imágenes**: jpg, jpeg, png, gif, webp, svg, bmp, ico, avif
+  - **Vídeos**: mp4, webm, ogv, mov, m4v
+  - **Audio**: mp3, wav, ogg, m4a, flac, aac, opus
+  - **Documentos y más**: PDF, archivos de Office, archivos comprimidos, planos CAD, modelos 3D, libros electrónicos, correos electrónicos y archivos de diseño
   - **Texto/Código**: visor con resaltado de sintaxis basado en Monaco Editor, compatible con:
     - Código: js, ts, jsx, tsx, css, scss, less, html, vue, svelte
     - Configuración: json, yaml, yml, toml, xml, ini, env
     - Documentos: txt, md, markdown, rst, log
     - Scripts: sh, bash, zsh, fish, ps1, bat, cmd
     - Datos: csv, sql
+- **Edición de archivos** - Edita archivos en la aplicación y guárdalos de nuevo en el bucket (antes de guardar se comprueba que nadie haya modificado el objeto):
+  - Texto y código en Monaco Editor, Markdown con vista previa en vivo, JSON con validación y CSV/TSV como tabla
+  - Gira, voltea y recorta imágenes PNG, JPEG y WebP
 - **Operaciones por lotes** - Selecciona varios archivos y carpetas para:
   - **Descarga por lotes** - Descarga varios archivos con seguimiento del progreso y opción de pausar/reanudar
   - **Movimiento por lotes** - Mueve archivos a otras carpetas con un selector de árbol de carpetas
@@ -33,7 +37,7 @@
 - **Transferencia entre cuentas** - Transferencia de archivos de alto rendimiento entre distintas cuentas/proveedores:
   - Transfiere archivos entre R2, AWS S3, MinIO y RustFS
   - Copia del lado del servidor cuando es posible (mismo proveedor)
-  - Transferencia en streaming sin archivos temporales entre proveedores distintos
+  - Transferencia en streaming entre proveedores distintos; solo las partes de más de 128 MB se guardan temporalmente en disco
   - Cargas multiparte en paralelo para archivos grandes (4 partes simultáneas)
   - Hasta 5 transferencias simultáneas
   - Seguimiento del progreso en tiempo real con indicación de velocidad
@@ -45,10 +49,12 @@
   - Montaje NFS servido por la propia aplicación: sin macFUSE, WinFsp ni extensiones del kernel
   - Gestiona todos los montajes activos desde Ajustes → Montajes
   - Funciona con todos los proveedores (R2, AWS S3, MinIO, RustFS)
-  - En macOS se monta al instante sin software adicional; Linux necesita nfs-utils; el soporte para Windows está previsto
+  - En macOS se monta al instante sin software adicional; Linux necesita nfs-utils; Windows (Pro/Enterprise) necesita la característica «Cliente para NFS» y monta en una letra de unidad
   - Todos los montajes se eliminan automáticamente al cerrar la aplicación
 - Generación de miniaturas de vídeo (ffmpeg viene incluido en la aplicación; no hace falta instalarlo aparte)
 - Copia URL firmadas o públicas al portapapeles (enlaces generados según el proveedor)
+- Vistas de lista, de cuadrícula y de columnas al estilo de Finder
+- Interfaz en inglés, chino simplificado, hindi, español y japonés
 - Modo oscuro
 - Actualizaciones automáticas
 - «Informar de un problema» con un clic, que abre un borrador de issue de GitHub ya rellenado con la versión de la aplicación, el sistema operativo y los errores de la aplicación de los últimos 5 minutos (las claves de acceso y los secretos se ocultan; tú lo revisas y no se envía nada hasta que pulsas Submit)
@@ -75,7 +81,7 @@ Descarga la última versión para tu plataforma desde la [página de Releases](h
 
 ### Requisitos
 
-- [Node.js](https://nodejs.org/) (v18+)
+- [Node.js](https://nodejs.org/) (v22.12+)
 - [Bun](https://bun.sh/) - Gestor de paquetes
 - [Rust](https://www.rust-lang.org/tools/install) - Para el backend de Tauri
 
@@ -110,6 +116,9 @@ rm -rf ~/Library/Saved\ Application\ State/com.lifefarmer.r2.savedState/
 # Instalar dependencias
 bun install
 
+# Descargar el ffmpeg incluido (una vez por clon)
+bun run ffmpeg:fetch
+
 # Iniciar el servidor de desarrollo
 bun run tauri dev
 ```
@@ -119,7 +128,7 @@ bun run tauri dev
 [tauri-connector](https://github.com/dickwu/tauri-connector) está integrado para la depuración y las pruebas asistidas por IA. Ofrece inspección del DOM, interacción con elementos, capturas de pantalla y acceso a los registros de la consola mediante CLI o servidor MCP.
 
 ```bash
-# Iniciar con el conector activado (puertos fijos: WS 9568, MCP 9567 — ver .mcp.json)
+# Iniciar con el conector activado (puertos fijos: WS 9568, MCP 9567)
 bun run tauri:dev
 
 # Comandos de la CLI (con la aplicación en ejecución)
@@ -135,8 +144,8 @@ Instala la CLI: `cargo install connector-cli`
 ## Compilación
 
 ```bash
-# Compilar para producción
-bun run tauri build
+# Compilar para producción (--no-sign: solo la CI tiene la clave de firma de las actualizaciones)
+bun run tauri build --no-sign
 ```
 
 ### Compilación cruzada para Windows (desde macOS/Linux)
@@ -161,7 +170,7 @@ cargo xwin setup
 rustup target add x86_64-pc-windows-msvc
 
 # Compilar para Windows
-bun run tauri build --runner cargo-xwin --target x86_64-pc-windows-msvc
+bun run tauri build --no-sign --runner cargo-xwin --target x86_64-pc-windows-msvc
 ```
 
 Nota: la compilación cruzada es experimental. Para compilaciones de producción, considera usar GitHub Actions o una máquina virtual con Windows.
@@ -192,17 +201,17 @@ Nota: la compilación cruzada es experimental. Para compilaciones de producción
      - Endpoint (esquema + host/puerto)
      - Force Path Style siempre está activado (no configurable)
 4. Haz clic en «Load» para obtener los buckets disponibles o añade los nombres de los buckets manualmente
-5. Configura un dominio público para cada bucket (opcional, solo R2/AWS)
+5. Configura un dominio público para cada bucket (opcional)
 
 Consejos sobre endpoint y dominio
 
 - Los campos de endpoint y dominio aceptan URL completas (esquema + host) y se normalizan automáticamente.
-- Para los dominios públicos de R2/AWS puedes elegir http/https explícitamente.
+- Para los dominios públicos puedes elegir http/https explícitamente.
 
 ### Gestionar varias cuentas
 
-- Barra lateral - Muestra todas las cuentas configuradas con el número de tokens/buckets
-- Clic en una cuenta - Abre un panel con todos los tokens y buckets de esa cuenta
+- Barra lateral - Muestra todas las cuentas configuradas con el número de buckets
+- Clic en una cuenta - Despliega o contrae sus tokens y buckets
 - Clic en un bucket - Cambia a ese bucket
 - Menú contextual - Edita o elimina cuentas/tokens
 - Contraer la barra lateral - Haz clic en el icono de contraer para reducirla a una vista solo de iconos
@@ -227,11 +236,11 @@ Las transferencias se ponen en cola (hasta 5 simultáneas) y las del mismo prove
 Monta cualquier bucket en una carpeta local y úsalo como un disco normal:
 
 1. Abre el menú del bucket en la barra lateral (⋯) → Mount as local drive (Montar como unidad local).
-2. Elige una carpeta local (por defecto `~/CloudMounts/<bucket>`). Los montajes admiten escritura por defecto; desactiva «Allow changes» (Permitir cambios) para un montaje de solo lectura.
+2. Elige una carpeta local (por defecto `~/CloudMounts/<bucket>`; en Windows, una letra de unidad libre). Los montajes admiten escritura por defecto; desactiva «Allow changes» (Permitir cambios) para un montaje de solo lectura.
 3. Usa la carpeta en Finder / tu gestor de archivos: abre, copia, guarda, renombra y elimina archivos. Los cambios se suben al bucket en segundo plano poco después de terminar de escribir.
 4. Gestiona los montajes activos en Ajustes → Montajes (mostrar, desmontar) o desde el menú del bucket. Todos los montajes se eliminan al cerrar la aplicación.
 
-Cómo funciona: la aplicación ejecuta un pequeño servidor NFSv3 en `127.0.0.1` y lo monta con el cliente NFS integrado en tu sistema operativo; no requiere macFUSE, WinFsp ni extensiones del kernel. Renombrar o mover archivos dentro de un montaje se hace del lado del servidor en el bucket (sin volver a subirlos), igual que el movimiento propio de la aplicación. Nota: como cualquier montaje local, mientras un bucket está montado, otras aplicaciones de tu equipo pueden leer sus archivos y, en montajes con escritura, modificarlos; el servidor nunca es accesible desde la red.
+Cómo funciona: la aplicación ejecuta un pequeño servidor NFSv3 en una dirección de loopback (`127.0.0.1`, o `127.88.x.y` en Windows) y lo monta con el cliente NFS integrado en tu sistema operativo; no requiere macFUSE, WinFsp ni extensiones del kernel. Renombrar o mover archivos dentro de un montaje se hace del lado del servidor en el bucket (sin volver a subirlos), igual que el movimiento propio de la aplicación. Nota: como cualquier montaje local, mientras un bucket está montado, otras aplicaciones de tu equipo pueden leer sus archivos y, en montajes con escritura, modificarlos; el servidor nunca es accesible desde la red.
 
 Conviene saber sobre los montajes con escritura:
 
@@ -244,7 +253,7 @@ Notas por plataforma:
 
 - macOS - Se monta al instante; sin software adicional ni sudo.
 - Linux - Requiere `nfs-utils` (o `nfs-common`). Si tu distribución necesita root para montajes NFS, la aplicación muestra el comando `sudo mount` exacto que debes ejecutar una vez en un terminal.
-- Windows - Aún no es compatible; está previsto para una versión futura.
+- Windows - Requiere Windows Pro o Enterprise con la característica «Cliente para NFS» activada (Características de Windows → Servicios para NFS → Cliente para NFS). Los buckets se montan en una letra de unidad. Usa nombres de archivo ASCII: el cliente NFS de Windows no maneja de forma fiable la mayoría de los demás caracteres. La aplicación impone el modo de solo lectura, así que el Explorador sigue mostrando la unidad como escribible.
 
 ### Obtener credenciales de API
 
@@ -269,9 +278,9 @@ MinIO / RustFS
 
 La configuración de las cuentas se guarda localmente en una base de datos SQLite:
 
-- macOS: `~/Library/Application Support/r2/uploads-turso.db`
-- Windows: `%APPDATA%\r2\uploads-turso.db`
-- Linux: `~/.local/share/r2/uploads-turso.db`
+- macOS: `~/Library/Application Support/com.lifefarmer.r2/uploads-turso.db`
+- Windows: `%APPDATA%\com.lifefarmer.r2\uploads-turso.db`
+- Linux: `~/.local/share/com.lifefarmer.r2/uploads-turso.db`
 
 ## Stack tecnológico
 

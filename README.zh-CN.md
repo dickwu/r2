@@ -16,15 +16,19 @@
 - 浏览和管理 S3 兼容存储桶中的文件
 - 通过可断点续传的分片上传来上传文件和文件夹
 - **文件预览** - 直接在应用内预览文件：
-  - **图片**：jpg、jpeg、png、gif、webp、svg、bmp、ico
-  - **视频**：mp4、webm、ogg、mov、m4v
-  - **PDF**：完整的 PDF 查看器，支持翻页导航
+  - **图片**：jpg、jpeg、png、gif、webp、svg、bmp、ico、avif
+  - **视频**：mp4、webm、ogv、mov、m4v
+  - **音频**：mp3、wav、ogg、m4a、flac、aac、opus
+  - **文档及其他**：PDF、Office 文件、压缩包、CAD 图纸、3D 模型、电子书、电子邮件和设计文件
   - **文本/代码**：基于 Monaco Editor 的语法高亮查看器，支持：
     - 代码：js、ts、jsx、tsx、css、scss、less、html、vue、svelte
     - 配置：json、yaml、yml、toml、xml、ini、env
     - 文档：txt、md、markdown、rst、log
     - 脚本：sh、bash、zsh、fish、ps1、bat、cmd
     - 数据：csv、sql
+- **文件编辑** - 在应用内编辑文件并保存回存储桶（保存前会先检查对象是否已被他人修改）：
+  - 用 Monaco Editor 编辑文本和代码，Markdown 支持实时预览，JSON 支持校验，CSV/TSV 可按表格编辑
+  - 旋转、翻转和裁剪 PNG、JPEG、WebP 图片
 - **批量操作** - 多选文件和文件夹，进行：
   - **批量下载** - 下载多个文件，带进度跟踪，支持暂停/继续
   - **批量移动** - 通过文件夹树选择器将文件移动到其他文件夹
@@ -33,7 +37,7 @@
 - **跨账户传输** - 在不同账户/存储服务之间高性能传输文件：
   - 在 R2、AWS S3、MinIO 和 RustFS 之间传输文件
   - 尽可能使用服务端复制（同一存储服务内）
-  - 跨存储服务迁移时采用流式传输，不产生临时文件
+  - 跨存储服务迁移时采用流式传输；只有超过 128 MB 的分片会先暂存到磁盘
   - 大文件并行分片上传（4 个分片并发）
   - 最多 5 个传输任务并发
   - 实时进度跟踪并显示速度
@@ -45,10 +49,12 @@
   - 由应用自身提供 NFS 挂载服务——无需 macFUSE、WinFsp 或内核扩展
   - 在“设置 → 挂载”中管理所有活动挂载
   - 适用于所有存储服务（R2、AWS S3、MinIO、RustFS）
-  - macOS 无需额外软件即可立即挂载；Linux 需要 nfs-utils；Windows 支持正在规划中
+  - macOS 无需额外软件即可立即挂载；Linux 需要 nfs-utils；Windows（专业版/企业版）需要启用“NFS 客户端”功能，并挂载到盘符
   - 应用退出时会自动移除所有挂载
 - 视频缩略图生成（应用已内置 ffmpeg，无需单独安装）
 - 将签名 URL 或公开 URL 复制到剪贴板（根据存储服务生成相应链接）
+- 列表、网格和类似 Finder 的分栏视图
+- 界面支持英语、简体中文、印地语、西班牙语和日语
 - 支持深色模式
 - 自动更新
 - 一键“报告问题”：打开预填好的 GitHub issue 草稿，包含应用版本、操作系统以及最近 5 分钟的应用错误（访问密钥和机密信息会被隐去；你可以先检查内容，只有点击 Submit 后才会提交）
@@ -75,7 +81,7 @@ brew install dickwu/tap/r2
 
 ### 必需
 
-- [Node.js](https://nodejs.org/)（v18+）
+- [Node.js](https://nodejs.org/)（v22.12+）
 - [Bun](https://bun.sh/) - 包管理器
 - [Rust](https://www.rust-lang.org/tools/install) - 用于 Tauri 后端
 
@@ -110,6 +116,9 @@ rm -rf ~/Library/Saved\ Application\ State/com.lifefarmer.r2.savedState/
 # 安装依赖
 bun install
 
+# 下载内置的 ffmpeg（克隆仓库后只需运行一次）
+bun run ffmpeg:fetch
+
 # 启动开发服务器
 bun run tauri dev
 ```
@@ -119,7 +128,7 @@ bun run tauri dev
 项目集成了 [tauri-connector](https://github.com/dickwu/tauri-connector)，用于 AI 辅助的调试和测试。它可以通过 CLI 或 MCP 服务器提供 DOM 检查、元素交互、截图和控制台日志访问。
 
 ```bash
-# 启用 connector 启动（固定端口：WS 9568，MCP 9567 — 见 .mcp.json）
+# 启用 connector 启动（固定端口：WS 9568，MCP 9567）
 bun run tauri:dev
 
 # CLI 命令（应用运行后）
@@ -135,8 +144,8 @@ tauri-connector logs -n 20           # 查看控制台日志
 ## 构建
 
 ```bash
-# 构建生产版本
-bun run tauri build
+# 构建生产版本（--no-sign：更新签名密钥只在 CI 中）
+bun run tauri build --no-sign
 ```
 
 ### 交叉编译 Windows 版本（在 macOS/Linux 上）
@@ -161,7 +170,7 @@ cargo xwin setup
 rustup target add x86_64-pc-windows-msvc
 
 # 构建 Windows 版本
-bun run tauri build --runner cargo-xwin --target x86_64-pc-windows-msvc
+bun run tauri build --no-sign --runner cargo-xwin --target x86_64-pc-windows-msvc
 ```
 
 注意：交叉编译仍属实验性功能。生产构建建议使用 GitHub Actions 或 Windows 虚拟机。
@@ -192,17 +201,17 @@ bun run tauri build --runner cargo-xwin --target x86_64-pc-windows-msvc
      - Endpoint（协议 + 主机/端口）
      - Force Path Style 始终启用（不可配置）
 4. 点击“Load”获取可用的存储桶，或手动添加存储桶名称
-5. 为每个存储桶配置公开域名（可选，仅限 R2/AWS）
+5. 为每个存储桶配置公开域名（可选）
 
 Endpoint/域名提示
 
 - Endpoint 和域名输入框接受完整 URL（协议 + 主机），并会自动规范化。
-- 对于 R2/AWS 公开域名，可以显式选择 http/https。
+- 对于公开域名，可以显式选择 http/https。
 
 ### 管理多个账户
 
-- 侧边栏 - 显示所有已配置的账户及其令牌/存储桶数量
-- 点击账户 - 打开抽屉，显示该账户的所有令牌和存储桶
+- 侧边栏 - 显示所有已配置的账户及其存储桶数量
+- 点击账户 - 展开或收起该账户的令牌和存储桶
 - 点击存储桶 - 切换到该存储桶
 - 右键菜单 - 编辑或删除账户/令牌
 - 折叠侧边栏 - 点击折叠图标，缩小为仅显示图标的视图
@@ -227,11 +236,11 @@ Endpoint/域名提示
 将任意存储桶挂载到本地文件夹，像普通磁盘一样使用：
 
 1. 在侧边栏打开存储桶菜单（⋯）→ Mount as local drive（挂载为本地磁盘）。
-2. 选择一个本地文件夹（默认为 `~/CloudMounts/<bucket>`）。挂载默认可写——关闭“Allow changes”（允许更改）即可设为只读挂载。
+2. 选择一个本地文件夹（默认为 `~/CloudMounts/<bucket>`；在 Windows 上为空闲盘符）。挂载默认可写——关闭“Allow changes”（允许更改）即可设为只读挂载。
 3. 在访达 / 文件管理器中使用该文件夹：打开、复制、保存、重命名和删除文件。写入完成后不久，更改会在后台上传到存储桶。
 4. 在“设置 → 挂载”中管理活动挂载（显示位置、卸载），也可通过存储桶菜单管理。应用退出时会移除所有挂载。
 
-工作原理：应用会在 `127.0.0.1` 上运行一个小型 NFSv3 服务器，并通过操作系统内置的 NFS 客户端挂载——无需 macFUSE、WinFsp 或内核扩展。在挂载中重命名或移动文件会直接在存储桶的服务端完成（无需重新上传），与应用自带的移动功能相同。注意：和任何本地挂载一样，存储桶挂载期间，你电脑上的其他应用可以读取其中的文件——对于可写挂载，还可以修改；该服务器绝不会对网络开放。
+工作原理：应用会在本机回环地址（`127.0.0.1`，Windows 上为 `127.88.x.y`）上运行一个小型 NFSv3 服务器，并通过操作系统内置的 NFS 客户端挂载——无需 macFUSE、WinFsp 或内核扩展。在挂载中重命名或移动文件会直接在存储桶的服务端完成（无需重新上传），与应用自带的移动功能相同。注意：和任何本地挂载一样，存储桶挂载期间，你电脑上的其他应用可以读取其中的文件——对于可写挂载，还可以修改；该服务器绝不会对网络开放。
 
 可写挂载须知：
 
@@ -244,7 +253,7 @@ Endpoint/域名提示
 
 - macOS - 立即挂载；无需额外软件，也无需 sudo。
 - Linux - 需要 `nfs-utils`（或 `nfs-common`）。如果你的发行版需要 root 权限才能进行 NFS 挂载，应用会显示需要在终端中运行一次的确切 `sudo mount` 命令。
-- Windows - 暂不支持；计划在未来版本中提供。
+- Windows - 需要 Windows 专业版或企业版，并启用“NFS 客户端”功能（Windows 功能 → NFS 服务 → NFS 客户端）。存储桶会挂载到一个盘符。请使用 ASCII 文件名：Windows 的 NFS 客户端无法可靠处理大多数其他字符。只读模式由应用强制执行，因此资源管理器仍会把该驱动器显示为可写。
 
 ### 获取 API 凭据
 
@@ -269,9 +278,9 @@ MinIO / RustFS
 
 账户配置保存在本地的 SQLite 数据库中：
 
-- macOS：`~/Library/Application Support/r2/uploads-turso.db`
-- Windows：`%APPDATA%\r2\uploads-turso.db`
-- Linux：`~/.local/share/r2/uploads-turso.db`
+- macOS：`~/Library/Application Support/com.lifefarmer.r2/uploads-turso.db`
+- Windows：`%APPDATA%\com.lifefarmer.r2\uploads-turso.db`
+- Linux：`~/.local/share/com.lifefarmer.r2/uploads-turso.db`
 
 ## 技术栈
 

@@ -16,15 +16,19 @@
 - S3 互換バケット内のファイルを閲覧・管理
 - 再開可能なマルチパートアップロードでファイルやフォルダーをアップロード
 - **ファイルプレビュー** - アプリ内で直接ファイルをプレビュー:
-  - **画像**: jpg, jpeg, png, gif, webp, svg, bmp, ico
-  - **動画**: mp4, webm, ogg, mov, m4v
-  - **PDF**: ページ移動に対応したフル機能の PDF ビューアー
+  - **画像**: jpg, jpeg, png, gif, webp, svg, bmp, ico, avif
+  - **動画**: mp4, webm, ogv, mov, m4v
+  - **音声**: mp3, wav, ogg, m4a, flac, aac, opus
+  - **ドキュメントなど**: PDF、Office ファイル、アーカイブ、CAD 図面、3D モデル、電子書籍、メール、デザインファイル
   - **テキスト／コード**: Monaco Editor によるシンタックスハイライト付きビューアー。対応形式:
     - コード: js, ts, jsx, tsx, css, scss, less, html, vue, svelte
     - 設定: json, yaml, yml, toml, xml, ini, env
     - ドキュメント: txt, md, markdown, rst, log
     - スクリプト: sh, bash, zsh, fish, ps1, bat, cmd
     - データ: csv, sql
+- **ファイル編集** - アプリ内でファイルを編集してバケットに保存（保存前に、オブジェクトが他で変更されていないか確認します）:
+  - テキストとコードは Monaco Editor、Markdown はライブプレビュー付き、JSON は検証付き、CSV/TSV は表形式で編集
+  - PNG、JPEG、WebP 画像の回転・反転・トリミング
 - **一括操作** - ファイルやフォルダーを複数選択して:
   - **一括ダウンロード** - 進捗表示と一時停止／再開に対応した複数ファイルのダウンロード
   - **一括移動** - フォルダーツリーから移動先を選んでファイルを移動
@@ -33,7 +37,7 @@
 - **アカウント間転送** - 異なるアカウント／プロバイダー間の高速ファイル転送:
   - R2、AWS S3、MinIO、RustFS の間でファイルを転送
   - 可能な場合はサーバーサイドコピー（同一プロバイダー）
-  - プロバイダーをまたぐ移動は一時ファイルを使わないストリーミング転送
+  - プロバイダーをまたぐ移動はストリーミング転送（128 MB を超えるパートのみディスクに一時保存）
   - 大きなファイルは並列マルチパートアップロード（4 パート同時）
   - 最大 5 件の同時転送
   - 転送速度付きのリアルタイム進捗表示
@@ -45,10 +49,12 @@
   - アプリ自身が提供する NFS マウント — macFUSE、WinFsp、カーネル拡張は不要
   - 設定 → マウント ですべてのアクティブなマウントを管理
   - すべてのプロバイダー（R2、AWS S3、MinIO、RustFS）で動作
-  - macOS は追加ソフトなしで即座にマウント、Linux は nfs-utils が必要、Windows 対応は予定中
+  - macOS は追加ソフトなしで即座にマウント、Linux は nfs-utils が必要、Windows（Pro/Enterprise）は「NFS クライアント」機能が必要で、ドライブ文字にマウント
   - アプリ終了時にすべてのマウントを自動で解除
 - 動画サムネイルの生成（ffmpeg はアプリに同梱されているため、別途インストール不要）
 - 署名付き URL または公開 URL をクリップボードにコピー（プロバイダーに応じたリンク生成）
+- リスト、グリッド、Finder 風のカラム表示
+- 英語、簡体字中国語、ヒンディー語、スペイン語、日本語のインターフェース
 - ダークモード対応
 - 自動アップデート
 - ワンクリックの「問題を報告」: アプリのバージョン、OS、直近 5 分間のアプリエラーが入力済みの GitHub issue 下書きを開きます（アクセスキーやシークレットは伏せられます。内容を確認でき、Submit を押すまで何も送信されません）
@@ -75,7 +81,7 @@ brew install dickwu/tap/r2
 
 ### 必須
 
-- [Node.js](https://nodejs.org/)（v18 以上）
+- [Node.js](https://nodejs.org/)（v22.12 以上）
 - [Bun](https://bun.sh/) - パッケージマネージャー
 - [Rust](https://www.rust-lang.org/tools/install) - Tauri バックエンド用
 
@@ -110,6 +116,9 @@ rm -rf ~/Library/Saved\ Application\ State/com.lifefarmer.r2.savedState/
 # 依存関係をインストール
 bun install
 
+# 同梱の ffmpeg を取得（クローンごとに 1 回）
+bun run ffmpeg:fetch
+
 # 開発サーバーを起動
 bun run tauri dev
 ```
@@ -119,7 +128,7 @@ bun run tauri dev
 AI 支援によるデバッグとテストのために [tauri-connector](https://github.com/dickwu/tauri-connector) が組み込まれています。CLI または MCP サーバー経由で、DOM の検査、要素の操作、スクリーンショット、コンソールログへのアクセスが可能です。
 
 ```bash
-# コネクターを有効にして起動（固定ポート: WS 9568、MCP 9567 — .mcp.json を参照）
+# コネクターを有効にして起動（固定ポート: WS 9568、MCP 9567）
 bun run tauri:dev
 
 # CLI コマンド（アプリ起動後）
@@ -135,8 +144,8 @@ CLI のインストール: `cargo install connector-cli`
 ## ビルド
 
 ```bash
-# 本番用にビルド
-bun run tauri build
+# 本番用にビルド（--no-sign: アップデート署名キーは CI にのみあります）
+bun run tauri build --no-sign
 ```
 
 ### Windows 向けクロスコンパイル（macOS／Linux から）
@@ -161,7 +170,7 @@ cargo xwin setup
 rustup target add x86_64-pc-windows-msvc
 
 # Windows 向けにビルド
-bun run tauri build --runner cargo-xwin --target x86_64-pc-windows-msvc
+bun run tauri build --no-sign --runner cargo-xwin --target x86_64-pc-windows-msvc
 ```
 
 注意: クロスコンパイルは実験的な機能です。本番ビルドには GitHub Actions または Windows VM の利用を検討してください。
@@ -192,17 +201,17 @@ bun run tauri build --runner cargo-xwin --target x86_64-pc-windows-msvc
      - Endpoint（スキーム + ホスト／ポート）
      - Force Path Style は常に有効（変更不可）
 4. 「Load」をクリックして利用可能なバケットを取得するか、バケット名を手動で追加します
-5. バケットごとに公開ドメインを設定します（任意、R2／AWS のみ）
+5. バケットごとに公開ドメインを設定します（任意）
 
 エンドポイント／ドメインのヒント
 
 - エンドポイントとドメインの入力欄には完全な URL（スキーム + ホスト）を入力でき、自動的に正規化されます。
-- R2／AWS の公開ドメインでは、http／https を明示的に選択できます。
+- 公開ドメインでは、http／https を明示的に選択できます。
 
 ### 複数アカウントの管理
 
-- サイドバー - 設定済みのすべてのアカウントを、トークン数／バケット数とともに表示
-- アカウントをクリック - そのアカウントのすべてのトークンとバケットを表示するドロワーを開く
+- サイドバー - 設定済みのすべてのアカウントを、バケット数とともに表示
+- アカウントをクリック - そのアカウントのトークンとバケットを展開または折りたたみ
 - バケットをクリック - そのバケットに切り替え
 - コンテキストメニュー - アカウント／トークンの編集・削除
 - サイドバーの折りたたみ - 折りたたみアイコンをクリックしてアイコンのみの表示に縮小
@@ -227,11 +236,11 @@ bun run tauri build --runner cargo-xwin --target x86_64-pc-windows-msvc
 任意のバケットをローカルフォルダーにマウントし、通常のディスクのように使えます:
 
 1. サイドバーでバケットのメニュー（⋯）を開き → Mount as local drive（ローカルドライブとしてマウント）。
-2. ローカルフォルダーを選択します（デフォルトは `~/CloudMounts/<bucket>`）。マウントはデフォルトで書き込み可能です。読み取り専用にするには「Allow changes」（変更を許可）をオフにします。
+2. ローカルフォルダーを選択します（デフォルトは `~/CloudMounts/<bucket>`、Windows では空いているドライブ文字）。マウントはデフォルトで書き込み可能です。読み取り専用にするには「Allow changes」（変更を許可）をオフにします。
 3. Finder／ファイルマネージャーでフォルダーを使います: ファイルを開く、コピー、保存、リネーム、削除。変更は書き込み完了の少し後にバックグラウンドでバケットへアップロードされます。
 4. アクティブなマウントは 設定 → マウント（表示、アンマウント）またはバケットのメニューから管理します。アプリ終了時にすべてのマウントは解除されます。
 
-仕組み: アプリは `127.0.0.1` 上で小さな NFSv3 サーバーを動かし、OS 標準の NFS クライアントでマウントします。macFUSE、WinFsp、カーネル拡張は不要です。マウント内でのファイルのリネームや移動は、アプリ自身の移動機能と同様にバケット側（サーバーサイド）で行われます（再アップロードなし）。注意: 一般的なローカルマウントと同じく、バケットをマウントしている間は、マシン上の他のアプリもそのファイルを読み取れます（書き込み可能なマウントでは変更も可能です）。サーバーがネットワークからアクセス可能になることはありません。
+仕組み: アプリはループバックアドレス（`127.0.0.1`、Windows では `127.88.x.y`）上で小さな NFSv3 サーバーを動かし、OS 標準の NFS クライアントでマウントします。macFUSE、WinFsp、カーネル拡張は不要です。マウント内でのファイルのリネームや移動は、アプリ自身の移動機能と同様にバケット側（サーバーサイド）で行われます（再アップロードなし）。注意: 一般的なローカルマウントと同じく、バケットをマウントしている間は、マシン上の他のアプリもそのファイルを読み取れます（書き込み可能なマウントでは変更も可能です）。サーバーがネットワークからアクセス可能になることはありません。
 
 書き込み可能なマウントについて知っておくべきこと:
 
@@ -244,7 +253,7 @@ bun run tauri build --runner cargo-xwin --target x86_64-pc-windows-msvc
 
 - macOS - 即座にマウント。追加ソフトも sudo も不要です。
 - Linux - `nfs-utils`（または `nfs-common`）が必要です。ディストリビューションで NFS マウントに root 権限が必要な場合は、ターミナルで一度だけ実行すべき正確な `sudo mount` コマンドがアプリに表示されます。
-- Windows - 現時点では未対応。今後のリリースで対応予定です。
+- Windows - Windows Pro または Enterprise で「NFS クライアント」機能を有効にする必要があります（Windows の機能 → NFS 用サービス → NFS クライアント）。バケットはドライブ文字にマウントされます。ファイル名には ASCII 文字を使ってください。Windows の NFS クライアントは、それ以外の文字のほとんどを確実には扱えません。読み取り専用モードはアプリ側で適用されるため、エクスプローラーではドライブが書き込み可能と表示されます。
 
 ### API 認証情報の取得
 
@@ -269,9 +278,9 @@ MinIO / RustFS
 
 アカウント設定はローカルの SQLite データベースに保存されます:
 
-- macOS: `~/Library/Application Support/r2/uploads-turso.db`
-- Windows: `%APPDATA%\r2\uploads-turso.db`
-- Linux: `~/.local/share/r2/uploads-turso.db`
+- macOS: `~/Library/Application Support/com.lifefarmer.r2/uploads-turso.db`
+- Windows: `%APPDATA%\com.lifefarmer.r2\uploads-turso.db`
+- Linux: `~/.local/share/com.lifefarmer.r2/uploads-turso.db`
 
 ## 技術スタック
 
