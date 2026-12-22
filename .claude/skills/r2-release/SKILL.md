@@ -21,9 +21,9 @@ description: >
 Installed apps are offered the update as soon as the draft is published, so do every check
 before step 5.
 
-Plan for two to three hours, nearly all of it waiting: CI on `main` usually takes 35–60 minutes
-and the Release run one to two hours. Start the waits in the background and continue when they
-finish.
+Plan for about two hours, nearly all of it waiting: CI on `main` usually takes 35–60 minutes and
+the Release run about an hour, each longer with reruns. Start the waits in the background and
+continue when they finish.
 
 If the user only wants to know how CI is doing, use the commands in step 1 and stop there.
 
@@ -62,8 +62,9 @@ One entry per version in `data/releases.json` of r2-home
 feed the app reads (`https://r2.lifefarmer.ca/releases.json`), the GitHub Release body, and
 the `notes` in `latest.json`, the updater's fallback.
 
-Add it at the top of the list, as a draft without a date. The website hides drafts but the
-feed carries them, so the update dialog has its notes the moment the release is out.
+Others push to r2-home too, so run `git pull --ff-only` there first. Then add the entry at the
+top of the list, as a draft without a date. The website hides drafts but the feed carries them,
+so the update dialog has its notes the moment the release is out.
 
 ```json
 {
@@ -116,14 +117,21 @@ It does not check the branch, so run it on `main`. Leave all of these steps to t
 
 ## 4. Wait for the draft release
 
+Start this in the background as soon as `publish.sh` is done. It prints the run id, and ends when
+every job has succeeded or as soon as one fails or hangs:
+
 ```bash
-gh run list --workflow release.yml --limit 1
-gh run watch <run-id> --exit-status --interval 60
+caffeinate -i .claude/skills/r2-release/scripts/follow-release.sh v<version>
 ```
 
 The jobs run one at a time: macOS arm64, macOS x64, Windows, Ubuntu. If the runner is the Mac
-you are working on (`~/actions-runner-r2` exists), keep it awake with `caffeinate -i` and hold
-off heavy local builds until both macOS jobs are done.
+you are working on (`~/actions-runner-r2` exists), then until both macOS jobs are done, about 20
+minutes:
+
+- Hold off heavy local builds.
+- `gh` has no token, because the jobs replace the keychain search list and put it back at the
+  end. Wait instead of logging in again. Without a token GitHub answers only 60 requests an hour
+  for the whole connection, so leave the polling to the script.
 
 About three releases in ten have needed a rerun; see "When something goes wrong".
 
@@ -147,9 +155,10 @@ It warns that the entry "is still marked draft". That is expected at this point.
 
 ## 6. Finish
 
-1. In r2-home, set `"date"` to the day the release was published, in UTC-5
-   (`gh release view v<version> --repo dickwu/r2 --json publishedAt`), and remove `"draft"`. Then run `npm run build && npm run check`, commit as
-   `releases: <version> is out`, and push.
+1. In r2-home, run `git pull --ff-only` again, set `"date"` to the day the release was published,
+   in UTC-5 (`gh release view v<version> --repo dickwu/r2 --json publishedAt`), and remove
+   `"draft"`. Then run `npm run build && npm run check`, commit as `releases: <version> is out`,
+   and push.
 2. Confirm the rest:
 
 ```bash
@@ -164,9 +173,13 @@ website, and CI.
 
 ## When something goes wrong
 
-- **A job failed for a reason outside the code, or hangs** (Ubuntu's `apt` step and the macOS
-  jobs have both done this): cancel the run if it hangs, then rerun only what failed. Finished
-  platforms keep their assets.
+- **CI's macOS jobs end as cancelled without running a step**: GitHub had no free machine for
+  them. Rerun them with `gh run rerun <run-id> --failed`, more than once if needed: a try can
+  take 20 minutes, and 0.3.33 needed four. The Release workflow has its own MacBook.
+- **A release job failed for a reason outside the code, or hangs** (Ubuntu's `apt` step and the
+  macOS jobs have both done this): cancel the run unless it has already ended, wait until it has,
+  rerun only what did not finish, and start the script from step 4 again. Finished platforms
+  keep their assets.
 
   ```bash
   gh run cancel <run-id>
@@ -175,6 +188,10 @@ website, and CI.
 
   Do not rerun all jobs. The workflow looks its release up by tag, which does not find drafts,
   so it would create a second one.
+
+  While a macOS job is running on the Mac you are working on, `gh` has no token for either
+  command. Let the job finish first, or, if it hangs, ask the user to cancel the run on its web
+  page.
 
 - **The macOS jobs stay queued**: the runner is offline. They start by themselves once the
   MacBook is awake and the runner service is up (`cd ~/actions-runner-r2 && ./svc.sh start`).
