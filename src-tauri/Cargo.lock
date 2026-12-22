@@ -7667,8 +7667,6 @@ dependencies = [
 [[package]]
 name = "turso_sdk_kit"
 version = "0.9.0-pre.10"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5ec60bf602354e514ba6f7e1afe84ebd36ff07c05d5c14e7455be28924b3d6af"
 dependencies = [
  "bindgen 0.69.5",
  "env_logger",
@@ -9286,7 +9284,3 @@ dependencies = [
  "syn 3.0.10",
  "winnow",
 ]
-
-[[patch.unused]]
-name = "turso_sdk_kit"
-version = "0.9.0-pre.9"
