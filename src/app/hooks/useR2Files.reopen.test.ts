@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, mock, test } from 'bun:test';
+import { afterAll, afterEach, beforeAll, describe, expect, mock, test } from 'bun:test';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import * as core from '@tauri-apps/api/core';
 import * as event from '@tauri-apps/api/event';
@@ -50,9 +50,16 @@ const emptyElement = () =>
     addEventListener() {},
     ownerDocument: { nodeType: 9, defaultView: page, addEventListener() {} },
   }) as unknown as HTMLElement;
+const opened: (() => void)[] = [];
 beforeAll(() => {
   testing = true;
   Object.assign(globalThis, { window: page });
+});
+// A list that stays open follows the stores into the next test file, where React has no page.
+afterEach(async () => {
+  for (const close of opened.splice(0)) close();
+  // React still has tasks to run, at least one in each turn of the event loop.
+  for (let turn = 0; turn < 10; turn++) await new Promise((next) => setImmediate(next));
 });
 afterAll(() => {
   testing = false;
@@ -64,7 +71,7 @@ async function browse(contents: Record<string, string[]>) {
   const { useR2Files } = await import('./useR2Files');
   stored = contents;
   let shown: string[] = [];
-  let opened = '';
+  let folder = '';
   const FileList = ({ bucket, prefix }: { bucket: string; prefix: string }) => {
     const config = {
       provider: 'r2',
@@ -75,16 +82,20 @@ async function browse(contents: Record<string, string[]>) {
     } as StorageConfig;
     shown = useR2Files(config, prefix).items.map((item) => item.name);
     // Runs after the effect that reads a stale listing again.
-    useEffect(() => void (opened = bucket + '/' + prefix));
+    useEffect(() => void (folder = bucket + '/' + prefix));
     return null;
   };
   const client = new QueryClient();
   const root = createRoot(emptyElement());
+  opened.push(() => {
+    root.unmount();
+    client.clear();
+  });
   return async (names: string[], bucket: string, prefix = '') => {
     const list = createElement(FileList, { bucket, prefix });
     root.render(createElement(QueryClientProvider, { client }, list));
     const done = () =>
-      opened === bucket + '/' + prefix &&
+      folder === bucket + '/' + prefix &&
       String(shown) === String(names) &&
       (stuck.size > 0 || client.isFetching() === 0);
     for (let wait = 0; wait < 200 && !done(); wait++) {
