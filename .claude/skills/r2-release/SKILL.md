@@ -22,7 +22,7 @@ Installed apps are offered the update as soon as the draft is published, so do e
 before step 5.
 
 Plan for about two hours, nearly all of it waiting: CI on `main` usually takes 35–60 minutes and
-the Release run about an hour, each longer with reruns. Start the waits in the background and
+the Release run 60–80, each longer with reruns. Start the waits in the background and
 continue when they finish.
 
 If the user only wants to know how CI is doing, use the commands in step 1 and stop there.
@@ -125,13 +125,8 @@ caffeinate -i .claude/skills/r2-release/scripts/follow-release.sh v<version>
 ```
 
 The jobs run one at a time: macOS arm64, macOS x64, Windows, Ubuntu. If the runner is the Mac
-you are working on (`~/actions-runner-r2` exists), then until both macOS jobs are done, about 20
-minutes:
-
-- Hold off heavy local builds.
-- `gh` has no token, because the jobs replace the keychain search list and put it back at the
-  end. Wait instead of logging in again. Without a token GitHub answers only 60 requests an hour
-  for the whole connection, so leave the polling to the script.
+you are working on (`~/actions-runner-r2` exists), hold off heavy local builds until both macOS
+jobs are done, about 20–30 minutes.
 
 About three releases in ten have needed a rerun; see "When something goes wrong".
 
@@ -188,10 +183,6 @@ website, and CI.
 
   Do not rerun all jobs. The workflow looks its release up by tag, which does not find drafts,
   so it would create a second one.
-
-  While a macOS job is running on the Mac you are working on, `gh` has no token for either
-  command. Let the job finish first, or, if it hangs, ask the user to cancel the run on its web
-  page.
 
 - **The macOS jobs stay queued**: the runner is offline. They start by themselves once the
   MacBook is awake and the runner service is up (`cd ~/actions-runner-r2 && ./svc.sh start`).

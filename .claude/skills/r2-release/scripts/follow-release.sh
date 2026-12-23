@@ -6,10 +6,9 @@
 #      2: a job is taking far too long, or none has been running for 25 minutes
 #      3: the tag has no run, or GitHub has not answered for over an hour
 #
-# Why not `gh run watch`: while the macOS jobs run on this Mac, gh cannot read its token, because
-# they replace the keychain search list. gh then sends its requests without one, and GitHub allows
-# only 60 of those an hour for everything on this connection. `gh run watch` needs several for each
-# look; this needs one and looks less often. And `gh run watch` says nothing when a job hangs.
+# Why not `gh run watch`: it says nothing when a job hangs, and needs several requests for each
+# look. This needs one, and goes on when gh cannot read its token, which was so up to 0.3.34 while
+# a macOS job ran on this Mac. GitHub then allows only 60 requests an hour for the whole connection.
 set -u
 tag=${1:-}
 [ -n "$tag" ] || { echo "usage: follow-release.sh v<version>" >&2; exit 64; }
