@@ -77,7 +77,7 @@ Bucket contents are cached in SQLite per account + bucket. The folder-listing qu
 
 `SYNC_STRUCTURE.md` covers the events, the tables and how writes made in the app reach the cache.
 
-Dead code, though some comments still recommend it: `syncBucket`, the `sync_bucket` and `sync_{aws,minio,rustfs}_bucket` commands, `hooks/useLazySync.ts`, `list_prefix`, the `get_prefix_cache` command (not `getPrefixCache`, which is live), and the `sync-phase`/`sync-progress`/`indexing-progress` events. Build on the two paths above.
+Dead code: `syncBucket`, the `sync_bucket` and `sync_{aws,minio,rustfs}_bucket` commands, `hooks/useLazySync.ts`, `list_prefix`, the `store_all_files`, `build_directory_tree` and `get_prefix_cache` commands (not `getPrefixCache`, which is live), and the `sync-phase`/`sync-progress`/`indexing-progress` events. Build on the two paths above.
 
 ### Debugging with tauri-connector
 

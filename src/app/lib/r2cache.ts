@@ -214,11 +214,6 @@ export async function getFolderContents(prefix: string = ''): Promise<FolderCont
 
 // ============ Cache Operations (replaces IndexedDB) ============
 
-/** @deprecated Use syncBucket() instead - files are now stored during sync */
-export async function storeAllFiles(files: StorageObject[]): Promise<void> {
-  return invoke('store_all_files', { files });
-}
-
 export async function getAllFiles(): Promise<StoredFile[]> {
   return invoke('get_all_cached_files');
 }
@@ -247,12 +242,6 @@ export interface BucketSummary {
 
 export async function getBucketSummary(): Promise<BucketSummary> {
   return invoke('get_bucket_summary');
-}
-
-/** @deprecated Use syncBucket() instead - directory tree is now built during sync */
-export async function buildDirectoryTree(_files: StoredFile[]): Promise<void> {
-  // Files are already in DB, just need to build the tree
-  return invoke('build_directory_tree');
 }
 
 export async function getDirectoryNode(path: string): Promise<DirectoryNode | null> {
