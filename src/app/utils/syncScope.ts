@@ -64,6 +64,27 @@ export function bucketCacheQueries(provider: string, account: string, bucket: st
   ];
 }
 
+/**
+ * Cache events are only followed for the open bucket. So whatever was read from
+ * the one being left has to be read again when it is opened the next time.
+ */
+export function leaveBucket(
+  queryClient: QueryClient,
+  provider: string,
+  account: string,
+  bucket: string
+) {
+  const read = [
+    ['folder-contents', provider, account, bucket],
+    ...bucketCacheQueries(provider, account, bucket),
+  ];
+  for (const queryKey of read) {
+    // Cancelling restores the state from before the request, so mark it after that.
+    void queryClient.cancelQueries({ queryKey });
+    void queryClient.invalidateQueries({ queryKey, refetchType: 'none' });
+  }
+}
+
 /** Queries to refresh after writes to the open bucket; none when no path changed. */
 export function changedCacheQueries(
   provider: string,

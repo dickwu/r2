@@ -6,7 +6,12 @@ import {
   type StorageConfig,
 } from '@/app/lib/r2cache';
 import { useStorageNamespace } from '@/app/hooks/useStorageNamespace';
-import { loadFolderItems, type FileItem, type FolderSnapshot } from '@/app/utils/folderItems';
+import {
+  listingStaleTime,
+  loadFolderItems,
+  type FileItem,
+  type FolderSnapshot,
+} from '@/app/utils/folderItems';
 import { sortColumnItems } from '@/app/utils/columnView';
 
 export interface FolderColumn {
@@ -59,7 +64,7 @@ export function useFolderColumns(config: StorageConfig | null, prefixes: string[
           }),
         enabled,
         retry: false,
-        staleTime: 30_000,
+        staleTime: listingStaleTime,
         structuralSharing: false,
       };
     }),

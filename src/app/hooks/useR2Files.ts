@@ -13,8 +13,8 @@ import { useStorageNamespace } from '@/app/hooks/useStorageNamespace';
 import { useSyncStore } from '@/app/stores/syncStore';
 import { useCurrentPathStore } from '@/app/stores/currentPathStore';
 import { useMoveStore, type MoveStatusChangedEvent } from '@/app/stores/moveStore';
-import { loadFolderItems, type FolderSnapshot } from '@/app/utils/folderItems';
-import { affectedMoveQueries, changedCacheQueries } from '@/app/utils/syncScope';
+import { listingStaleTime, loadFolderItems, type FolderSnapshot } from '@/app/utils/folderItems';
+import { affectedMoveQueries, changedCacheQueries, leaveBucket } from '@/app/utils/syncScope';
 
 export type { FileItem } from '@/app/utils/folderItems';
 
@@ -39,6 +39,11 @@ export function useR2Files(config: StorageConfig | null, prefix: string = '') {
       void queryClient.cancelQueries({ queryKey });
     };
   }, [queryClient, queryKey]);
+
+  useEffect(() => {
+    if (provider === undefined || accountId === undefined || bucket === undefined) return;
+    return () => leaveBucket(queryClient, provider, accountId, bucket);
+  }, [queryClient, provider, accountId, bucket]);
 
   useEffect(() => {
     if (!namespace || provider === undefined || accountId === undefined) return;
@@ -77,7 +82,7 @@ export function useR2Files(config: StorageConfig | null, prefix: string = '') {
     enabled: hasSigningCredentials(config) && namespace !== null,
     // The backend owns the bounded network retry budget. Do not multiply it here.
     retry: false,
-    staleTime: 30_000,
+    staleTime: listingStaleTime,
     // The page accumulator already preserves immutable snapshots and reuses
     // unchanged items. Deep reconciliation of each growing/reordered page
     // otherwise copies the same directory repeatedly and blocks first paint.

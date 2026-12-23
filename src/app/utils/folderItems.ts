@@ -58,6 +58,11 @@ export interface FolderSnapshot {
   freshness: FolderFreshness;
 }
 
+/** How long a listing is shown without reading it again. Half a listing always is. */
+export function listingStaleTime(query: { state: { data?: FolderSnapshot } }): number {
+  return query.state.data?.complete === false ? 0 : 30_000;
+}
+
 type FrameScheduler = (callback: () => void) => unknown;
 type FrameCanceller = (handle: unknown) => void;
 
