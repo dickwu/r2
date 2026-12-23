@@ -2,16 +2,16 @@
 
 Generated from `docs/engineering/r2-audit/acceptance-manifest.json`.
 
-- Captured at: 2026-09-23T21:08:38.137Z
-- Git commit: 89b9e3f3d0b6270dc99dd1f6774e2adb5d54e142
-- Git tree: 183618885c847e67382f50ffbef0820bb36a0eb7
+- Captured at: 2026-12-23T18:57:23.676Z
+- Git commit: e0fd202fe40fc814635facf9c85f8e617c50a67d
+- Git tree: 6e12b3d241f9bfa293e6785ba409d295995d2b33
 - Dirty worktree: false
 - Host: darwin arm64
 
 ## Summary
 
+- passed: 1
 - historical_pass: 2
-- historical_limited: 1
 - prepared_not_executed: 4
 - not_implemented: 1
 - prerequisite_only: 1
@@ -19,18 +19,18 @@ Generated from `docs/engineering/r2-audit/acceptance-manifest.json`.
 
 ## Gates
 
-| id                          | status                         | mode                                                    | provider/build                           | evidence                  | note                                                                                           |
-| --------------------------- | ------------------------------ | ------------------------------------------------------- | ---------------------------------------- | ------------------------- | ---------------------------------------------------------------------------------------------- |
-| rustfs-protocol             | historical_pass                | real_loopback_protocol                                  | 1.0.0-rc.6                               | real-rustfs-protocol.json | evidence records no git commit/tree                                                            |
-| rustfs-native               | historical_pass                | real_loopback_native                                    | 1.0.0-rc.6                               | real-rustfs-native.json   | evidence is missing production source fingerprint                                              |
-| minio-native                | historical_limited             | real_loopback_native                                    | 7aac2a2c5b7c882e68c1ce017d8256be2feea27f | real-minio.json           | evidence is missing production source fingerprint; limited by /moves/0/status = "needs_action" |
-| cloudflare-r2-protocol      | prepared_not_executed          | prepared_remote_provider                                |                                          |                           | missing evidence file: real-r2-protocol.json                                                   |
-| aws-s3-provider             | prepared_not_executed          | prepared_remote_provider_with_client_side_response_loss |                                          |                           | missing evidence file: real-aws-s3.json                                                        |
-| linux-native-nfs            | ci_only_not_reproduced_locally | ci_runtime                                              |                                          |                           | missing evidence file: linux-native-nfs.json                                                   |
-| windows-native-nfs          | prerequisite_only              | prepared_runner_required                                |                                          |                           | missing evidence file: windows-native-nfs.json                                                 |
-| windows-native-nfs-behavior | prepared_not_executed          | prepared_windows_behavior_ci                            |                                          |                           | missing evidence file: windows-native-nfs-behavior.json                                        |
-| network-fault-matrix        | not_implemented                | partial_fault_runtime                                   |                                          |                           | missing evidence file: network-fault-matrix.json                                               |
-| power-loss-matrix           | prepared_not_executed          | prepared_disposable_vm_power_loss                       |                                          |                           | missing evidence file: power-loss-matrix.json                                                  |
+| id                          | status                         | mode                                                    | provider/build                           | evidence                  | note                                                    |
+| --------------------------- | ------------------------------ | ------------------------------------------------------- | ---------------------------------------- | ------------------------- | ------------------------------------------------------- |
+| rustfs-protocol             | historical_pass                | real_loopback_protocol                                  | 1.0.0-rc.6                               | real-rustfs-protocol.json | evidence records no git commit/tree                     |
+| rustfs-native               | historical_pass                | real_loopback_native                                    | 1.0.0-rc.6                               | real-rustfs-native.json   | evidence is missing production source fingerprint       |
+| minio-native                | passed                         | real_loopback_native                                    | 7aac2a2c5b7c882e68c1ce017d8256be2feea27f | real-minio.json           |                                                         |
+| cloudflare-r2-protocol      | prepared_not_executed          | prepared_remote_provider                                |                                          |                           | missing evidence file: real-r2-protocol.json            |
+| aws-s3-provider             | prepared_not_executed          | prepared_remote_provider_with_client_side_response_loss |                                          |                           | missing evidence file: real-aws-s3.json                 |
+| linux-native-nfs            | ci_only_not_reproduced_locally | ci_runtime                                              |                                          |                           | missing evidence file: linux-native-nfs.json            |
+| windows-native-nfs          | prerequisite_only              | prepared_runner_required                                |                                          |                           | missing evidence file: windows-native-nfs.json          |
+| windows-native-nfs-behavior | prepared_not_executed          | prepared_windows_behavior_ci                            |                                          |                           | missing evidence file: windows-native-nfs-behavior.json |
+| network-fault-matrix        | not_implemented                | partial_fault_runtime                                   |                                          |                           | missing evidence file: network-fault-matrix.json        |
+| power-loss-matrix           | prepared_not_executed          | prepared_disposable_vm_power_loss                       |                                          |                           | missing evidence file: power-loss-matrix.json           |
 
 ## Status meanings
 
