@@ -36,6 +36,17 @@ const CAPABILITY_TTL: Duration = Duration::from_secs(300);
 type Cache = HashMap<(String, String, Condition), Arc<OnceCell<(bool, Instant)>>>;
 static CAPABILITIES: OnceLock<Mutex<Cache>> = OnceLock::new();
 
+/// Answers a condition without asking the storage, which a test cannot reach.
+#[cfg(test)]
+pub fn assume(bucket: &str, scope: &str, condition: Condition, answer: bool) {
+    let cell = Arc::new(OnceCell::new_with(Some((answer, Instant::now()))));
+    CAPABILITIES
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap()
+        .insert((scope.into(), bucket.into(), condition), cell);
+}
+
 /// Scope includes credential identity. A changed account never inherits a
 /// different deployment's result. Errors are not cached as capability answers.
 pub async fn supported(

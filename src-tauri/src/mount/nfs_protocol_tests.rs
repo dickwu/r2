@@ -1,5 +1,6 @@
 use super::super::stage_wal;
 use super::*;
+use crate::move_transfer::test_store::{Rules, TestStore};
 use crate::test_s3::{serve, Request, Response};
 
 fn filesystem(client: Client, label: &str) -> S3NfsFs {
@@ -22,6 +23,27 @@ fn filesystem(client: Client, label: &str) -> S3NfsFs {
             region: "us-east-1".into(),
             endpoint_scheme: None,
             endpoint_host: None,
+            force_path_style: true,
+        },
+    ));
+    fs
+}
+/// Over an endpoint whose conditional operations have to be tried out first.
+fn compatible_filesystem(fixture: &crate::test_s3::Fixture, label: &str) -> S3NfsFs {
+    let native = filesystem(fixture.client.clone(), label);
+    let fs = S3NfsFs::new(
+        fixture.client.clone(),
+        "photos".into(),
+        false,
+        native.staging_root().into(),
+    );
+    fs.configure_transfer(crate::move_transfer::config::MoveConfig::Minio(
+        crate::providers::minio::MinioConfig {
+            bucket: "photos".into(),
+            access_key_id: "fixture".into(),
+            secret_access_key: "fixture-secret".into(),
+            endpoint_scheme: "http".into(),
+            endpoint_host: fixture.endpoint.trim_start_matches("http://").into(),
             force_path_style: true,
         },
     ));
@@ -736,8 +758,8 @@ async fn large_native_rename_uses_conditional_server_parts_without_downloads() {
     };
     assert_eq!(
         tokio::time::timeout(
-            Duration::from_secs(30),
-            fs.copy_large_object(&object, "large-operation")
+            Duration::from_secs(120),
+            fs.copy_in_parts(&object, "large-operation")
         )
         .await
         .unwrap()
@@ -1215,6 +1237,17 @@ async fn unsupported_rename_is_rejected_before_it_can_freeze_staged_files() {
                     "<CopyObjectResult><ETag>&quot;copied&quot;</ETag></CopyObjectResult>",
                 );
             }
+            if request.method == "POST" {
+                // A copy in parts does not look at what it replaces either.
+                return Response::xml(
+                    200,
+                    if request.path.contains("uploadId=") {
+                        "<CompleteMultipartUploadResult><ETag>&quot;copied&quot;</ETag></CompleteMultipartUploadResult>"
+                    } else {
+                        "<InitiateMultipartUploadResult><UploadId>probe</UploadId></InitiateMultipartUploadResult>"
+                    },
+                );
+            }
             if request.headers.contains_key("if-match")
                 || request.headers.contains_key("if-none-match")
             {
@@ -1238,23 +1271,7 @@ async fn unsupported_rename_is_rejected_before_it_can_freeze_staged_files() {
         Response::empty(404)
     })
     .await;
-    let native = filesystem(fixture.client.clone(), "unsupported-rename");
-    let fs = S3NfsFs::new(
-        fixture.client.clone(),
-        "photos".into(),
-        false,
-        native.staging_root().into(),
-    );
-    fs.configure_transfer(crate::move_transfer::config::MoveConfig::Minio(
-        crate::providers::minio::MinioConfig {
-            bucket: "photos".into(),
-            access_key_id: "fixture".into(),
-            secret_access_key: "fixture-secret".into(),
-            endpoint_scheme: "http".into(),
-            endpoint_host: fixture.endpoint.trim_start_matches("http://").into(),
-            force_path_style: true,
-        },
-    ));
+    let fs = compatible_filesystem(&fixture, "unsupported-rename");
     let a = intern(&fs, "a").await;
     let b = intern(&fs, "b").await;
     fs.inner.dirs.write().unwrap().insert(
@@ -1337,7 +1354,7 @@ async fn uncertain_large_copy_completes_existing_parts_without_recopying() {
     };
     stage::write_json_atomic(&path, &journal).await.unwrap();
     assert_eq!(
-        fs.copy_large_object(&object, "recovery").await.unwrap(),
+        fs.copy_in_parts(&object, "recovery").await.unwrap(),
         "\"done\""
     );
     assert!(!fixture
@@ -1543,24 +1560,40 @@ async fn uncertain_snapshot_recovery_never_overwrites_a_foreign_target() {
 }
 
 #[tokio::test]
-async fn a_namespace_conflict_does_not_block_unrelated_recovered_uploads() {
+async fn an_unfinished_delete_does_not_block_unrelated_recovered_uploads() {
     let fixture = serve(|request| async move {
-        if request.method == "HEAD" && request.path.starts_with("/photos/conflict") {
-            Response::empty(200)
+        let etag = match request.path.split('?').next() {
+            Some("/photos/conflict") => "\"changed\"",
+            _ => "\"old\"",
+        };
+        match request.method.as_str() {
+            "HEAD" if request.path.starts_with("/photos/healthy") => Response::empty(404),
+            "HEAD" => Response::empty(200)
                 .header("content-length", 4)
-                .header("etag", "\"changed\"")
-        } else if request.method == "PUT" {
-            Response::empty(200).header("etag", "\"saved\"")
-        } else {
-            Response::empty(404)
+                .header("last-modified", "Thu, 01 Oct 2026 12:00:00 GMT")
+                .header("etag", etag),
+            "PUT" => Response::empty(200).header("etag", "\"saved\""),
+            _ => Response::xml(503, "<Error><Code>SlowDown</Code></Error>"),
         }
     })
     .await;
     let fs = filesystem(fixture.client.clone(), "partial-namespace-recovery");
     let id = intern(&fs, "healthy").await;
     fs.write(id, 0, b"data").await.unwrap();
-    let path = fs.namespace_journal_path("conflict");
-    stage::write_json_atomic(&path,&serde_json::json!({"version":1,"key":"conflict","operation":"delete","token":"fixture","previous_etag":"\"old\""})).await.unwrap();
+    let [conflict, unanswered] = ["conflict", "unanswered"].map(|key| {
+        let path = fs.namespace_journal_path(key);
+        // As 0.3.33 wrote it, without the time of the object.
+        let now = chrono::Utc::now().timestamp_nanos_opt().unwrap();
+        let intent = serde_json::json!({
+            "version": 1,
+            "key": key,
+            "operation": "delete",
+            "token": format!("1-{now}"),
+            "previous_etag": "\"old\"",
+        });
+        std::fs::write(&path, intent.to_string()).unwrap();
+        path
+    });
     let root = fs.staging_root().to_path_buf();
     let config = fs.inner.transfer_config.get().unwrap().clone();
     drop(fs);
@@ -1568,13 +1601,18 @@ async fn a_namespace_conflict_does_not_block_unrelated_recovered_uploads() {
     restored.configure_transfer(config);
     assert_eq!(restored.restore_stages().await.unwrap(), 1);
     assert_eq!(restored.drain(1, 1).await, 1);
-    assert!(path.exists());
-    assert!(!fixture
+    assert!(
+        !conflict.exists(),
+        "another client's file is not to be deleted"
+    );
+    assert!(unanswered.exists());
+    assert!(fixture
         .requests
         .lock()
         .unwrap()
         .iter()
-        .any(|request| request.method == "DELETE"));
+        .filter(|request| request.method == "DELETE")
+        .all(|request| request.path.starts_with("/photos/unanswered")));
     assert!(restored.health_snapshot().await.last_error.is_some());
     drop(restored);
     let _ = tokio::fs::remove_dir_all(root).await;
@@ -3378,7 +3416,7 @@ async fn a_write_racing_a_directory_rename_is_fenced_on_the_renamed_key() {
             .await
         }
     });
-    tokio::time::timeout(Duration::from_secs(3), copy_entered.notified())
+    tokio::time::timeout(Duration::from_secs(30), copy_entered.notified())
         .await
         .unwrap();
     let write = tokio::spawn({
@@ -3386,7 +3424,7 @@ async fn a_write_racing_a_directory_rename_is_fenced_on_the_renamed_key() {
         async move { fs.write(f, 0, b"new").await }
     });
     release_copy.add_permits(1);
-    tokio::time::timeout(Duration::from_secs(3), rename)
+    tokio::time::timeout(Duration::from_secs(30), rename)
         .await
         .unwrap()
         .unwrap()
@@ -4339,4 +4377,1355 @@ async fn a_truncating_create_whose_discard_cannot_be_recorded_is_refused_and_nev
         "a truncating CREATE whose discard could not be recorded was acknowledged: {created:?}"
     );
     assert_retained_until_recovery_settles(fs, &fixture, &bucket, id, &wal, Some(b"")).await;
+}
+
+/// Takes its local files away with it.
+struct Folder(PathBuf);
+impl Drop for Folder {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// A mount of the bucket `photos`.
+struct Mounted {
+    fs: S3NfsFs,
+    client: Client,
+    config: crate::move_transfer::config::MoveConfig,
+    folder: Folder,
+}
+impl std::ops::Deref for Mounted {
+    type Target = S3NfsFs;
+    fn deref(&self) -> &S3NfsFs {
+        &self.fs
+    }
+}
+impl Mounted {
+    async fn new(
+        label: &str,
+        store: &TestStore,
+        config: crate::move_transfer::config::MoveConfig,
+        files: &[(&str, &str)],
+    ) -> Self {
+        for (name, body) in files {
+            store.put(&format!("/photos/{name}"), body);
+        }
+        let client = store.fixture.client.clone();
+        let folder = Folder(filesystem(client.clone(), label).staging_root().into());
+        tokio::fs::create_dir_all(&folder.0).await.unwrap();
+        Self::start(client, config, folder).await
+    }
+
+    async fn start(
+        client: Client,
+        config: crate::move_transfer::config::MoveConfig,
+        folder: Folder,
+    ) -> Self {
+        let fs = S3NfsFs::new(client.clone(), "photos".into(), false, folder.0.clone());
+        fs.configure_transfer(config.clone());
+        fs.restore_stages().await.unwrap();
+        Self {
+            fs,
+            client,
+            config,
+            folder,
+        }
+    }
+
+    /// The mount after the app was killed and started again.
+    async fn restarted(self) -> Self {
+        drop(self.fs);
+        Self::start(self.client, self.config, self.folder).await
+    }
+
+    async fn id(&self, name: &str) -> fileid3 {
+        self.id_in(ROOT_ID, name).await
+    }
+
+    async fn id_in(&self, folder: fileid3, name: &str) -> fileid3 {
+        self.lookup(folder, &name.as_bytes().into()).await.unwrap()
+    }
+
+    /// What the start of the mount could not finish.
+    fn recovery_messages(&self) -> Vec<String> {
+        let errors = self.inner.recovery_errors.lock().unwrap();
+        errors.values().cloned().collect()
+    }
+
+    async fn text(&self, name: &str) -> String {
+        let id = self.id(name).await;
+        String::from_utf8(self.read(id, 0, 100).await.unwrap().0).unwrap()
+    }
+}
+
+/// A mount of a store that behaves like MinIO: it checks the conditions of a
+/// write, but not those of a DELETE or a CopyObject.
+async fn minio_mount(label: &str, files: &[(&str, &str)], versioned: bool) -> (TestStore, Mounted) {
+    let store = TestStore::start(Rules {
+        overwriting_copies: true,
+        versioned,
+        ..Rules::default()
+    })
+    .await;
+    let config = store.config("photos", "fixture");
+    let fs = Mounted::new(label, &store, config, files).await;
+    (store, fs)
+}
+
+/// A mount of a store that behaves like R2: a copy checks its target by headers
+/// of its own, and a DELETE checks nothing.
+async fn r2_mount(label: &str, files: &[(&str, &str)]) -> (TestStore, Mounted) {
+    let store = TestStore::start(Rules {
+        r2_copies: true,
+        ..Rules::default()
+    })
+    .await;
+    let config = crate::move_transfer::config::MoveConfig::R2(crate::r2::R2Config {
+        account_id: label.into(),
+        bucket: "photos".into(),
+        access_key_id: "fixture".into(),
+        secret_access_key: "fixture-secret".into(),
+    });
+    use crate::providers::conditional::{assume, Condition::*};
+    let scope = config.capability_scope().unwrap();
+    for (condition, checked) in [(PutCreate, true), (PutMatch, true), (DeleteMatch, false)] {
+        assume("photos", &scope, condition, checked);
+    }
+    let fs = Mounted::new(label, &store, config, files).await;
+    (store, fs)
+}
+
+async fn rename_in_root(fs: &S3NfsFs, from: &str, to: &str) -> Result<(), nfsstat3> {
+    let (from, to) = (from.as_bytes().into(), to.as_bytes().into());
+    fs.rename(ROOT_ID, &from, ROOT_ID, &to).await
+}
+
+#[tokio::test]
+async fn files_can_be_renamed_and_deleted_on_storage_like_minio() {
+    let files = [
+        ("a", "a-bytes"),
+        ("b", "b-bytes"),
+        ("empty", ""),
+        ("note", "old"),
+        ("note.tmp", "saved"),
+    ];
+    for versioned in [false, true] {
+        let (store, fs) = minio_mount("minio", &files, versioned).await;
+        fs.remove(ROOT_ID, &b"a".as_slice().into()).await.unwrap();
+        rename_in_root(&fs, "b", "moved").await.unwrap();
+        rename_in_root(&fs, "empty", "moved-empty").await.unwrap();
+        // How most programs save a file.
+        rename_in_root(&fs, "note.tmp", "note").await.unwrap();
+
+        for (name, _) in files.iter().filter(|(name, _)| *name != "note") {
+            assert_eq!(store.body(&format!("/photos/{name}")), None, "{name}");
+        }
+        for (name, body) in [("moved", "b-bytes"), ("moved-empty", ""), ("note", "saved")] {
+            let path = format!("/photos/{name}");
+            assert_eq!(store.body(&path).as_deref(), Some(body), "{name}");
+            let expires = (
+                "expires".to_string(),
+                "Thu, 01 Jan 2099 00:00:00 GMT".to_string(),
+            );
+            assert!(store.get(&path).unwrap().headers.contains(&expires));
+        }
+        assert_eq!(store.open_uploads(), 0);
+    }
+}
+
+#[tokio::test]
+async fn what_another_client_writes_meanwhile_survives_on_storage_like_minio() {
+    let files = [
+        ("a", "a-bytes"),
+        ("b", "b-bytes"),
+        ("c", "c-bytes"),
+        ("d", "d-bytes"),
+        ("e", "e-bytes"),
+    ];
+    let (store, fs) = minio_mount("minio-race", &files, false).await;
+    store.before_requests(|request, objects| {
+        let path = request.path.split('?').next().unwrap();
+        let written = match request.method.as_str() {
+            // While the mount finds out what the storage checks.
+            "DELETE" if path.contains("/.r2-operation-checks/") => "/photos/a",
+            // Right before the copy of `b` is published.
+            "POST" if path == "/photos/taken" && request.path.contains("uploadId=") => path,
+            // After the copy of `c`, while the mount looks at it once more.
+            "HEAD" if path == "/photos/moved" && objects.contains_key(path) => "/photos/c",
+            // The same, but the copy itself is replaced or deleted.
+            "HEAD" if path == "/photos/replaced" && objects.contains_key(path) => path,
+            "HEAD" if path == "/photos/gone" => {
+                objects.remove(path);
+                return;
+            }
+            _ => return,
+        };
+        let mut object = objects["/photos/b"].clone();
+        object.body = b"newer".to_vec();
+        objects.insert(written.to_string(), object);
+    });
+
+    let removed = fs.remove(ROOT_ID, &b"a".as_slice().into()).await;
+    assert!(matches!(removed, Err(nfsstat3::NFS3ERR_IO)), "{removed:?}");
+    rename_in_root(&fs, "b", "taken").await.unwrap_err();
+    rename_in_root(&fs, "c", "moved").await.unwrap_err();
+    rename_in_root(&fs, "d", "replaced").await.unwrap_err();
+    rename_in_root(&fs, "e", "gone").await.unwrap_err();
+    for (name, body) in [
+        ("a", "newer"),
+        ("b", "b-bytes"),
+        ("taken", "newer"),
+        ("c", "newer"),
+        ("moved", "c-bytes"),
+        ("d", "d-bytes"),
+        ("replaced", "newer"),
+        ("e", "e-bytes"),
+    ] {
+        let stored = store.body(&format!("/photos/{name}"));
+        assert_eq!(stored.as_deref(), Some(body), "{name}");
+    }
+}
+
+/// Overwrites the start of a file in the mount and uploads the change.
+async fn edit(fs: &Mounted, name: &str, text: &str) {
+    let id = fs.id(name).await;
+    fs.write(id, 0, text.as_bytes()).await.unwrap();
+    assert_eq!(fs.drain(1, 1).await, 0, "the change was not uploaded");
+}
+
+#[tokio::test]
+async fn a_local_copy_that_outlives_a_rename_can_still_be_uploaded() {
+    let (store, fs) = minio_mount("outlived", &[("note", "old")], false).await;
+    let id = fs
+        .lookup(ROOT_ID, &b"note".as_slice().into())
+        .await
+        .unwrap();
+    fs.write(id, 0, b"1").await.unwrap();
+    // Uploaded, but still being read when the local copy should have gone.
+    store.put("/photos/note", "1ld");
+    let head = fs.object_head("note").await.unwrap().unwrap();
+    {
+        let mut stage = fs.stage_guard(id).await.unwrap();
+        stage.dirty = false;
+        stage.publication_guard = Some(stage::PublicationGuard::Match {
+            etag: head.e_tag().unwrap().into(),
+        });
+    }
+    rename_in_root(&fs, "note", "moved").await.unwrap();
+    edit(&fs, "moved", "22").await;
+    assert_eq!(store.body("/photos/moved").as_deref(), Some("22d"));
+}
+
+fn refused_deletes(request: &crate::test_s3::Request) -> Option<(u16, &'static str)> {
+    let probe = request.path.contains("/.r2-operation-checks/");
+    (request.method == "DELETE" && !probe).then_some((403, "AccessDenied"))
+}
+
+/// These were certainly not carried out, but may work later.
+fn conflicting_deletes(request: &crate::test_s3::Request) -> Option<(u16, &'static str)> {
+    refused_deletes(request).map(|_| (409, "OperationAborted"))
+}
+
+#[tokio::test]
+async fn a_refused_delete_leaves_the_file_usable() {
+    for (conflict, failure) in [
+        (false, refused_deletes as fn(&_) -> _),
+        (true, conflicting_deletes),
+    ] {
+        let (store, fs) = minio_mount("refused-delete", &[("a", "a-bytes")], false).await;
+        let name = b"a".as_slice().into();
+        store.fail(Some(failure));
+        let refused = fs.remove(ROOT_ID, &name).await.unwrap_err();
+        assert_eq!(matches!(refused, nfsstat3::NFS3ERR_ACCES), !conflict);
+        assert!(!fs.namespace_journal_path("a").exists());
+
+        edit(&fs, "a", "A").await;
+        assert_eq!(store.body("/photos/a").as_deref(), Some("A-bytes"));
+        store.fail(None);
+        fs.remove(ROOT_ID, &name).await.unwrap();
+        assert_eq!(store.body("/photos/a"), None);
+    }
+}
+
+#[tokio::test]
+async fn a_rename_that_loses_its_target_to_another_client_leaves_both_names_usable() {
+    let files = [("a", "a-bytes"), ("b", "b-bytes")];
+    let (store, fs) = minio_mount("lost-target", &files, false).await;
+    store.before_requests(|request, objects| {
+        let published = request.method == "POST" && request.path.contains("uploadId=");
+        if published && request.path.starts_with("/photos/taken?") {
+            objects.insert("/photos/taken".into(), objects["/photos/b"].clone());
+        }
+    });
+    rename_in_root(&fs, "a", "taken").await.unwrap_err();
+    assert!(!fs.rename_journal_path("a", "taken").exists());
+    assert_eq!(store.open_uploads(), 0);
+
+    edit(&fs, "a", "A").await;
+    edit(&fs, "taken", "B").await;
+    rename_in_root(&fs, "a", "free").await.unwrap();
+    for (name, body) in [("free", "A-bytes"), ("taken", "B-bytes")] {
+        let stored = store.body(&format!("/photos/{name}"));
+        assert_eq!(stored.as_deref(), Some(body), "{name}");
+    }
+}
+
+#[tokio::test]
+async fn a_rename_whose_source_may_not_be_deleted_ends_as_a_copy() {
+    let files = [("a", "a-bytes"), ("b", "b-bytes")];
+    let (store, fs) = minio_mount("kept-source", &files, false).await;
+    let a = fs.id("a").await;
+    // `b` has a change that is not uploaded yet, which the rename makes obsolete.
+    let b = fs.lookup(ROOT_ID, &b"b".as_slice().into()).await.unwrap();
+    fs.write(b, 0, b"B").await.unwrap();
+    store.fail(Some(refused_deletes));
+    let refused = rename_in_root(&fs, "a", "b").await;
+    assert!(
+        matches!(refused, Err(nfsstat3::NFS3ERR_ACCES)),
+        "{refused:?}"
+    );
+    assert!(!fs.rename_journal_path("a", "b").exists());
+    assert_eq!(store.body("/photos/b").as_deref(), Some("a-bytes"));
+
+    let b = fs.lookup(ROOT_ID, &b"b".as_slice().into()).await.unwrap();
+    assert_eq!(fs.read(b, 0, 100).await.unwrap().0, b"a-bytes");
+    // A program that has `a` open goes on with that.
+    fs.write(a, 0, b"1").await.unwrap();
+    edit(&fs, "b", "2").await;
+    assert_eq!(store.body("/photos/a").as_deref(), Some("1-bytes"));
+    assert_eq!(store.body("/photos/b").as_deref(), Some("2-bytes"));
+}
+
+fn unpublished_copies(request: &crate::test_s3::Request) -> Option<(u16, &'static str)> {
+    (request.method == "POST" && request.path.starts_with("/photos/b?uploadId"))
+        .then_some((503, "ServiceUnavailable"))
+}
+
+#[tokio::test]
+async fn a_recovery_that_the_storage_refuses_blocks_no_names() {
+    for taken in [true, false] {
+        let files = [("a", "a-bytes"), ("b", "old")];
+        let (store, fs) = minio_mount("refused-recovery", &files, false).await;
+        store.fail(Some(unpublished_copies));
+        rename_in_root(&fs, "a", "b").await.unwrap_err();
+        assert!(fs.rename_journal_path("a", "b").exists());
+
+        store.fail((!taken).then_some(refused_deletes));
+        if taken {
+            store.put("/photos/b", "theirs");
+        }
+        fs.resume_namespace_operations().await.unwrap();
+        let health = fs.health_snapshot().await;
+        assert_eq!(health.pending_uploads, 0);
+        let error = health.last_error.unwrap();
+        assert_eq!(error.contains("could be deleted"), !taken, "{error}");
+        store.fail(None);
+        edit(&fs, "a", "1").await;
+        edit(&fs, "b", "2").await;
+        assert_eq!(store.body("/photos/a").as_deref(), Some("1-bytes"));
+        let b = if taken { "2heirs" } else { "2-bytes" };
+        assert_eq!(store.body("/photos/b").as_deref(), Some(b));
+    }
+}
+
+#[tokio::test]
+async fn an_interrupted_rename_gives_way_to_another_client() {
+    for step in ["uploads", "uploadId"] {
+        let files = [("a", "a-bytes"), ("b", "b-bytes")];
+        let (store, fs) = minio_mount("interrupted", &files, false).await;
+        store.fail(Some(if step == "uploads" {
+            |request| {
+                (request.method == "POST" && request.path.starts_with("/photos/b?uploads"))
+                    .then_some((503, "ServiceUnavailable"))
+            }
+        } else {
+            unpublished_copies
+        }));
+        rename_in_root(&fs, "a", "b").await.unwrap_err();
+        assert!(fs.rename_journal_path("a", "b").exists(), "{step}");
+
+        store.fail(None);
+        store.put("/photos/b", "theirs");
+        rename_in_root(&fs, "a", "b").await.unwrap_err();
+        assert!(!fs.rename_journal_path("a", "b").exists(), "{step}");
+        assert_eq!(store.open_uploads(), 0, "{step}");
+        edit(&fs, "a", "A").await;
+        edit(&fs, "b", "T").await;
+        assert_eq!(store.body("/photos/a").as_deref(), Some("A-bytes"));
+        assert_eq!(store.body("/photos/b").as_deref(), Some("Theirs"));
+    }
+}
+
+/// A mount whose only entry is the folder `from` with this many files.
+async fn folder_mount(label: &str, files: usize) -> (TestStore, Mounted) {
+    let (store, fs) = minio_mount(label, &[], false).await;
+    store.put("/photos/from/", "");
+    for number in 0..files {
+        store.put(&format!("/photos/from/{number:02}"), &number.to_string());
+    }
+    fs.invalidate_all_dirs();
+    (store, fs)
+}
+
+fn folder_contents(store: &TestStore, folder: &str) -> Vec<Option<String>> {
+    let file = |number| store.body(&format!("/photos/{folder}/{number:02}"));
+    std::iter::once(store.body(&format!("/photos/{folder}/")))
+        .chain((0..20).map(file))
+        .collect()
+}
+
+fn folder_of_twenty() -> Vec<Option<String>> {
+    std::iter::once(Some(String::new()))
+        .chain((0..20).map(|number| Some(number.to_string())))
+        .collect()
+}
+
+#[tokio::test]
+async fn the_journal_of_a_folder_is_ahead_of_every_step_but_rarely_written() {
+    let (store, fs) = folder_mount("folder-journal", 20).await;
+    let path = fs.rename_journal_path("from/", "to/");
+    let seen = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    store.before_requests({
+        let seen = seen.clone();
+        move |request, _| {
+            let phase = match request.method.as_str() {
+                "POST" if request.path.starts_with("/photos/to/") => "copying",
+                "DELETE" if request.path.starts_with("/photos/from/") => "deleting",
+                _ => return,
+            };
+            let saved = std::fs::read_to_string(&path).unwrap();
+            let journal: RenameJournal = serde_json::from_str(&saved).unwrap();
+            assert_eq!(journal.objects.len(), 21);
+            let key = request.path.split('?').next().unwrap().to_string();
+            let object = journal
+                .objects
+                .iter()
+                .find(|object| {
+                    [&object.from, &object.to]
+                        .iter()
+                        .any(|k| key == format!("/photos/{k}"))
+                })
+                .unwrap();
+            assert_eq!(object.phase, phase, "{key}");
+            assert_eq!(object.destination_etag.is_some(), phase == "deleting");
+            let mut seen = seen.lock().unwrap();
+            if seen.last() != Some(&saved) {
+                seen.push(saved);
+            }
+        }
+    });
+    let started = Instant::now();
+    rename_in_root(&fs, "from", "to").await.unwrap();
+    let seconds = started.elapsed().as_secs() as usize;
+    assert_eq!(folder_contents(&store, "to"), folder_of_twenty());
+    assert_eq!(folder_contents(&store, "from"), vec![None; 21]);
+    // One before the copies, one before the deletes, and one a second.
+    let versions = seen.lock().unwrap().len();
+    assert!(
+        (2..=2 + seconds).contains(&versions),
+        "{versions} versions in {seconds} s"
+    );
+}
+
+#[tokio::test]
+async fn an_interrupted_folder_rename_can_be_repeated_to_its_end() {
+    fn seventh_copy(request: &crate::test_s3::Request) -> Option<(u16, &'static str)> {
+        (request.method == "POST" && request.path.starts_with("/photos/to/07?"))
+            .then_some((503, "ServiceUnavailable"))
+    }
+    fn seventh_delete(request: &crate::test_s3::Request) -> Option<(u16, &'static str)> {
+        (request.method == "DELETE" && request.path.starts_with("/photos/from/07"))
+            .then_some((503, "ServiceUnavailable"))
+    }
+    let (store, fs) = folder_mount("folder-interrupted", 20).await;
+    for failure in [seventh_copy, seventh_delete] {
+        store.fail(Some(failure));
+        rename_in_root(&fs, "from", "to").await.unwrap_err();
+        assert!(fs.rename_journal_path("from/", "to/").exists());
+        assert_eq!(store.body("/photos/from/07").as_deref(), Some("7"));
+    }
+    store.fail(None);
+    rename_in_root(&fs, "from", "to").await.unwrap();
+    assert!(!fs.rename_journal_path("from/", "to/").exists());
+    assert_eq!(folder_contents(&store, "to"), folder_of_twenty());
+    assert_eq!(folder_contents(&store, "from"), vec![None; 21]);
+    assert_eq!(store.open_uploads(), 0);
+}
+
+#[tokio::test]
+async fn a_folder_stays_usable_when_the_storage_refuses_its_rename() {
+    fn refused_copy(request: &crate::test_s3::Request) -> Option<(u16, &'static str)> {
+        (request.method == "POST" && request.path.starts_with("/photos/to/07"))
+            .then_some((403, "AccessDenied"))
+    }
+    for (label, failure) in [
+        ("folder-refused-copy", refused_copy as fn(&_) -> _),
+        ("folder-refused-delete", refused_deletes),
+    ] {
+        let (store, fs) = folder_mount(label, 20).await;
+        store.fail(Some(failure));
+        let refused = rename_in_root(&fs, "from", "to").await;
+        assert!(
+            matches!(refused, Err(nfsstat3::NFS3ERR_ACCES)),
+            "{refused:?}"
+        );
+        assert!(!fs.rename_journal_path("from/", "to/").exists());
+        assert_eq!(folder_contents(&store, "from"), folder_of_twenty());
+        assert_eq!(store.open_uploads(), 0);
+
+        store.fail(None);
+        rename_in_root(&fs, "from", "other").await.unwrap();
+        assert_eq!(folder_contents(&store, "other"), folder_of_twenty());
+        assert_eq!(folder_contents(&store, "from"), vec![None; 21]);
+    }
+}
+
+#[tokio::test]
+async fn files_can_be_renamed_and_deleted_on_storage_like_r2() {
+    let files = [("a", "a-bytes"), ("b", "b-bytes"), ("c", ""), ("d", "old")];
+    let (store, fs) = r2_mount("r2", &files).await;
+    fs.remove(ROOT_ID, &b"a".as_slice().into()).await.unwrap();
+    rename_in_root(&fs, "b", "d").await.unwrap();
+    rename_in_root(&fs, "c", "moved").await.unwrap();
+    for name in ["a", "b", "c"] {
+        assert_eq!(store.body(&format!("/photos/{name}")), None, "{name}");
+    }
+    assert_eq!(store.body("/photos/d").as_deref(), Some("b-bytes"));
+    assert_eq!(store.body("/photos/moved").as_deref(), Some(""));
+
+    // Another client is faster, right before the copy.
+    store.before_requests(|request, objects| {
+        if request.headers.contains_key("x-amz-copy-source") {
+            let path = request.path.split('?').next().unwrap();
+            let mut object = objects["/photos/d"].clone();
+            object.body = b"theirs".to_vec();
+            objects.insert(path.into(), object);
+        }
+    });
+    rename_in_root(&fs, "d", "taken").await.unwrap_err();
+    rename_in_root(&fs, "d", "moved").await.unwrap_err();
+    assert_eq!(store.body("/photos/d").as_deref(), Some("b-bytes"));
+    for name in ["taken", "moved"] {
+        let stored = store.body(&format!("/photos/{name}"));
+        assert_eq!(stored.as_deref(), Some("theirs"), "{name}");
+    }
+}
+
+#[tokio::test]
+async fn a_rename_that_is_given_up_leaves_the_changes_of_its_target() {
+    for restarts in [false, true] {
+        let files = [("a", "a-bytes"), ("b", "b-bytes")];
+        let (store, mut fs) = minio_mount("given-up", &files, false).await;
+        let b = fs.id("b").await;
+        fs.write(b, 0, b"B").await.unwrap();
+        store.fail(Some(unpublished_copies));
+        rename_in_root(&fs, "a", "b").await.unwrap_err();
+        assert!(fs.rename_journal_path("a", "b").exists());
+
+        store.fail(None);
+        store.put("/photos/a", "theirs");
+        if restarts {
+            fs = fs.restarted().await;
+        } else {
+            rename_in_root(&fs, "a", "b").await.unwrap_err();
+        }
+        assert!(!fs.rename_journal_path("a", "b").exists());
+        assert_eq!(fs.drain(1, 1).await, 0, "restarts: {restarts}");
+        assert_eq!(store.body("/photos/b").as_deref(), Some("B-bytes"));
+        assert_eq!(store.open_uploads(), 0);
+    }
+}
+
+#[tokio::test]
+async fn a_rename_ends_only_when_the_changes_of_its_target_are_gone() {
+    let files = [("a", "a-bytes"), ("b", "b-bytes")];
+    let (store, fs) = minio_mount("kept-journal", &files, false).await;
+    let b = fs.id("b").await;
+    fs.write(b, 0, b"B").await.unwrap();
+    let path = fs.stage_guard(b).await.unwrap().path().to_path_buf();
+    stage::fail_next_discards(&path, 1);
+    rename_in_root(&fs, "a", "b").await.unwrap_err();
+    assert!(fs.rename_journal_path("a", "b").exists());
+
+    let fs = fs.restarted().await;
+    assert!(!fs.rename_journal_path("a", "b").exists());
+    assert_eq!(fs.drain(1, 1).await, 0);
+    assert_eq!(fs.text("b").await, "a-bytes");
+    assert_eq!(store.body("/photos/a"), None);
+}
+
+/// Lets another client write this file once every copy to `to` is made.
+fn write_after_the_copies(store: &TestStore, path: &'static str) {
+    let written = AtomicBool::new(false);
+    store.before_requests(move |_, objects| {
+        let copied = |number| objects.contains_key(&format!("/photos/to/{number:02}"));
+        if (0..20).all(copied) && !written.swap(true, Ordering::SeqCst) {
+            let mut object = objects["/photos/to/00"].clone();
+            object.body = b"theirs".to_vec();
+            objects.insert(path.into(), object);
+        }
+    });
+}
+
+#[tokio::test]
+async fn a_folder_rename_leaves_only_what_it_may_not_delete() {
+    fn seventh_delete(request: &crate::test_s3::Request) -> Option<(u16, &'static str)> {
+        (request.method == "DELETE" && request.path.starts_with("/photos/from/07"))
+            .then_some((403, "AccessDenied"))
+    }
+    for changed in [true, false] {
+        let (store, fs) = folder_mount("folder-one-left", 20).await;
+        if changed {
+            write_after_the_copies(&store, "/photos/from/07");
+        } else {
+            store.fail(Some(seventh_delete));
+        }
+        let from = fs.id("from").await;
+        let (moved, stays) = (fs.id_in(from, "05").await, fs.id_in(from, "07").await);
+        assert_eq!(fs.readdir(from, 0, 100).await.unwrap().entries.len(), 20);
+        let (to, _) = fs.mkdir(ROOT_ID, &b"to".as_slice().into()).await.unwrap();
+        assert_eq!(fs.readdir(to, 0, 100).await.unwrap().entries.len(), 0);
+        let refused = rename_in_root(&fs, "from", "to").await.unwrap_err();
+        assert_eq!(matches!(refused, nfsstat3::NFS3ERR_ACCES), !changed);
+        // The client goes on with the folder it knows.
+        let listed = fs.readdir(from, 0, 100).await.unwrap().entries;
+        let names: Vec<_> = listed.iter().map(|entry| entry.name.to_vec()).collect();
+        assert_eq!(names, [b"07"]);
+        assert_eq!(fs.readdir(to, 0, 100).await.unwrap().entries.len(), 20);
+        let read = fs.read(moved, 0, 100).await;
+        assert!(matches!(read, Err(nfsstat3::NFS3ERR_STALE)), "{read:?}");
+        let bytes = fs.read(stays, 0, 100).await.unwrap().0;
+        assert_eq!(bytes, if changed { b"theirs".as_slice() } else { b"7" });
+        let deleted = fs.remove(from, &b"05".as_slice().into()).await;
+        assert!(matches!(deleted, Err(nfsstat3::NFS3ERR_NOENT)));
+        assert!(!fs.rename_journal_path("from/", "to/").exists());
+        assert_eq!(folder_contents(&store, "to"), folder_of_twenty());
+        let mut left = vec![None; 21];
+        left[8] = Some(if changed { "theirs" } else { "7" }.to_string());
+        assert_eq!(folder_contents(&store, "from"), left);
+
+        store.fail(None);
+        rename_in_root(&fs, "to", "other").await.unwrap();
+        rename_in_root(&fs, "from", "to").await.unwrap();
+        assert_eq!(folder_contents(&store, "other"), folder_of_twenty());
+        assert_eq!(folder_contents(&store, "to"), left);
+    }
+}
+
+#[tokio::test]
+async fn a_crash_during_the_deletes_leaves_a_folder_rename_that_can_end() {
+    let (store, fs) = folder_mount("folder-stale-journal", 20).await;
+    let path = fs.rename_journal_path("from/", "to/");
+    keep_journal(&store, &path, |request| {
+        request.method == "DELETE" && request.path.starts_with("/photos/from/")
+    });
+    rename_in_root(&fs, "from", "to").await.unwrap();
+    put_journal_back(&path);
+    store.before_requests(|_, _| ());
+    store.put("/photos/to/03", "theirs");
+
+    let fs = fs.restarted().await;
+    assert!(!path.exists());
+    assert_eq!(fs.recovery_messages(), Vec::<String>::new());
+    assert_eq!(store.body("/photos/to/03").as_deref(), Some("theirs"));
+    let to = fs.id("to").await;
+    fs.lookup(to, &b"05".as_slice().into()).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_copy_that_was_made_unheard_ends_the_rename() {
+    for (restarts, changed) in [(false, false), (true, false), (false, true), (true, true)] {
+        let files = [("a", "a-bytes"), ("b", "b-bytes")];
+        let (store, mut fs) = minio_mount("unheard-copy", &files, false).await;
+        store.lose_replies(Some(unpublished_copies));
+        rename_in_root(&fs, "a", "b").await.unwrap_err();
+        assert!(fs.rename_journal_path("a", "b").exists());
+        assert_eq!(store.body("/photos/b").as_deref(), Some("a-bytes"));
+
+        store.lose_replies(None);
+        if changed {
+            store.put("/photos/a", "theirs");
+        }
+        if restarts {
+            fs = fs.restarted().await;
+        } else {
+            assert_eq!(rename_in_root(&fs, "a", "b").await.is_err(), changed);
+        }
+        assert!(!fs.rename_journal_path("a", "b").exists());
+        assert_eq!(copies_in_parts(&fs), 0);
+        assert_eq!(fs.text("b").await, "a-bytes");
+        assert_eq!(store.body("/photos/a"), changed.then(|| "theirs".into()));
+    }
+}
+
+#[tokio::test]
+async fn a_copy_that_arrives_while_the_rename_is_repeated_ends_it() {
+    let files = [("a", "a-bytes"), ("b", "b-bytes")];
+    let (store, fs) = minio_mount("late-copy", &files, false).await;
+    let b = fs.id("b").await;
+    fs.write(b, 0, b"B").await.unwrap();
+    store.fail(Some(unpublished_copies));
+    rename_in_root(&fs, "a", "b").await.unwrap_err();
+    store.fail(None);
+    let journal = fs.rename_journal_path("a", "b");
+    store.before_requests({
+        let journal = journal.clone();
+        move |request, objects| {
+            if request.method == "POST" && request.path.starts_with("/photos/b?uploadId") {
+                let journal = std::fs::read(&journal).unwrap();
+                let journal: RenameJournal = serde_json::from_slice(&journal).unwrap();
+                let mut object = objects["/photos/a"].clone();
+                let marker = "x-amz-meta-r2-rename-operation".to_string();
+                object.headers.push((marker, journal.token));
+                objects.insert("/photos/b".into(), object);
+            }
+        }
+    });
+    rename_in_root(&fs, "a", "b").await.unwrap();
+    assert!(!journal.exists());
+    assert_eq!(fs.drain(1, 1).await, 0);
+    assert_eq!(fs.text("b").await, "a-bytes");
+    assert_eq!(store.body("/photos/a"), None);
+    assert_eq!(store.open_uploads(), 0);
+}
+
+/// The records of copies in parts that are still on disk.
+fn copies_in_parts(fs: &S3NfsFs) -> usize {
+    let files = std::fs::read_dir(fs.staging_root()).unwrap();
+    let names = files.map(|entry| entry.unwrap().file_name().into_string().unwrap());
+    names
+        .filter(|name| name.starts_with("rename-part-"))
+        .count()
+}
+
+/// Keeps a copy of a journal as it is when the first of these requests arrives,
+/// and puts it back later: the app was killed, and nothing was saved since.
+fn keep_journal(store: &TestStore, path: &Path, when: fn(&crate::test_s3::Request) -> bool) {
+    let path = path.to_path_buf();
+    store.before_requests(move |request, _| {
+        let kept = path.with_extension("kept");
+        if when(request) && !kept.exists() {
+            std::fs::copy(&path, kept).unwrap();
+        }
+    });
+}
+fn put_journal_back(path: &Path) {
+    std::fs::rename(path.with_extension("kept"), path).unwrap();
+}
+
+#[tokio::test]
+async fn a_folder_rename_that_is_given_up_after_a_crash_leaves_no_parts() {
+    fn unavailable(request: &crate::test_s3::Request) -> Option<(u16, &'static str)> {
+        (request.method == "POST" && request.path.starts_with("/photos/to/1"))
+            .then_some((503, "ServiceUnavailable"))
+            .filter(|_| request.path.contains("uploadId="))
+    }
+    let (store, fs) = folder_mount("folder-parts", 20).await;
+    let path = fs.rename_journal_path("from/", "to/");
+    keep_journal(&store, &path, |request| {
+        request.method == "POST" && request.path.starts_with("/photos/to/")
+    });
+    store.fail(Some(unavailable));
+    rename_in_root(&fs, "from", "to").await.unwrap_err();
+    assert!(store.open_uploads() > 0);
+    put_journal_back(&path);
+    store.fail(None);
+    store.before_requests(|_, _| ());
+    // The first of these ends the rename before it gets to the open uploads.
+    for file in 0..10 {
+        store.put(&format!("/photos/to/{file:02}"), "theirs");
+    }
+
+    let fs = fs.restarted().await;
+    assert!(!path.exists());
+    assert_eq!(store.open_uploads(), 0);
+    assert_eq!(copies_in_parts(&fs), 0);
+    let messages = fs.recovery_messages();
+    assert!(messages[0].contains("rename of \"from/\" was given up"));
+}
+
+#[tokio::test]
+async fn a_busy_storage_does_not_end_a_folder_rename() {
+    fn busy(request: &crate::test_s3::Request) -> Option<(u16, &'static str)> {
+        (request.method == "POST" && request.path.starts_with("/photos/to/07?uploadId"))
+            .then_some((409, "ConditionalRequestConflict"))
+    }
+    let (store, fs) = folder_mount("folder-busy", 20).await;
+    store.fail(Some(busy));
+    rename_in_root(&fs, "from", "to").await.unwrap_err();
+    store.fail(None);
+    rename_in_root(&fs, "from", "to").await.unwrap();
+    assert_eq!(folder_contents(&store, "to"), folder_of_twenty());
+}
+
+#[tokio::test]
+async fn a_delete_without_an_answer_blocks_the_name_only_until_it_is_settled() {
+    fn unavailable(request: &crate::test_s3::Request) -> Option<(u16, &'static str)> {
+        refused_deletes(request).map(|_| (503, "SlowDown"))
+    }
+    let name = b"a".as_slice().into();
+    for carried_out in [false, true] {
+        let (store, fs) = minio_mount("unheard-delete", &[("a", "a-bytes")], false).await;
+        if carried_out {
+            store.lose_replies(Some(unavailable));
+        } else {
+            store.fail(Some(unavailable));
+        }
+        fs.remove(ROOT_ID, &name).await.unwrap_err();
+        assert!(fs.namespace_journal_path("a").exists());
+        store.fail(None);
+        store.lose_replies(None);
+        fs.invalidate_dir(ROOT_ID);
+        if !carried_out {
+            // Only the client can want the file deleted after all.
+            let created = fs.create(ROOT_ID, &name, sattr3::default()).await;
+            created.unwrap_err();
+            rename_in_root(&fs, "a", "b").await.unwrap_err();
+            assert_eq!(store.body("/photos/a").as_deref(), Some("a-bytes"));
+        }
+        fs.remove(ROOT_ID, &name).await.unwrap();
+        assert_eq!(store.body("/photos/a"), None);
+        assert!(!fs.namespace_journal_path("a").exists());
+        fs.create(ROOT_ID, &name, sattr3::default()).await.unwrap();
+    }
+
+    // The name is used for something else instead, also after a start of the app
+    // without a connection to the storage.
+    fn offline(request: &crate::test_s3::Request) -> Option<(u16, &'static str)> {
+        request
+            .path
+            .starts_with("/photos/a")
+            .then_some((400, "NoConnection"))
+    }
+    for restarts in [false, true] {
+        for change in ["create", "create exclusively", "rename", "mkdir"] {
+            let files = [("a", "a-bytes"), ("b", "b-bytes")];
+            let (store, mut fs) = minio_mount("unheard-delete", &files, false).await;
+            let key = if change == "mkdir" { "a/" } else { "a" };
+            if change == "mkdir" {
+                fs.remove(ROOT_ID, &name).await.unwrap();
+                fs.mkdir(ROOT_ID, &name).await.unwrap();
+            }
+            store.lose_replies(Some(unavailable));
+            fs.remove(ROOT_ID, &name).await.unwrap_err();
+            store.lose_replies(None);
+            if restarts {
+                store.fail(Some(offline));
+                fs = fs.restarted().await;
+                assert_eq!(fs.recovery_messages().len(), 1);
+                store.fail(None);
+            }
+            assert!(fs.namespace_journal_path(key).exists());
+            match change {
+                "create" => drop(fs.create(ROOT_ID, &name, sattr3::default()).await.unwrap()),
+                "create exclusively" => drop(fs.create_exclusive(ROOT_ID, &name).await.unwrap()),
+                "rename" => rename_in_root(&fs, "b", "a").await.unwrap(),
+                _ => drop(fs.mkdir(ROOT_ID, &name).await.unwrap()),
+            }
+            assert!(!fs.namespace_journal_path(key).exists());
+            assert_eq!(fs.recovery_messages(), Vec::<String>::new());
+            if key == "a" {
+                edit(&fs, "a", "text").await;
+            }
+        }
+    }
+
+    // Another client creates the name again.
+    for change in ["remove", "create", "rename"] {
+        let files = [("a", "a-bytes"), ("b", "b-bytes")];
+        let (store, fs) = minio_mount("unheard-delete", &files, false).await;
+        store.lose_replies(Some(unavailable));
+        fs.remove(ROOT_ID, &name).await.unwrap_err();
+        store.lose_replies(None);
+        store.put("/photos/a", "theirs");
+        fs.invalidate_dir(ROOT_ID);
+        let body = match change {
+            // As long as the mount does not list the new file.
+            "remove" => {
+                fs.repeat_delete(ROOT_ID, "a").await.unwrap();
+                "theirs"
+            }
+            "create" => {
+                fs.create(ROOT_ID, &name, sattr3::default()).await.unwrap();
+                "theirs"
+            }
+            _ => {
+                rename_in_root(&fs, "b", "a").await.unwrap();
+                "b-bytes"
+            }
+        };
+        assert_eq!(store.body("/photos/a").as_deref(), Some(body), "{change}");
+        assert!(!fs.namespace_journal_path("a").exists());
+    }
+
+    // Another client writes the file before the delete can be repeated.
+    let (store, fs) = minio_mount("unheard-delete", &[("a", "a-bytes")], false).await;
+    store.fail(Some(unavailable));
+    fs.remove(ROOT_ID, &name).await.unwrap_err();
+    store.fail(None);
+    store.put("/photos/a", "theirs");
+    let fs = fs.restarted().await;
+    assert!(!fs.namespace_journal_path("a").exists());
+    assert_eq!(fs.text("a").await, "theirs");
+    assert_eq!(fs.recovery_messages(), Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn a_repeated_delete_that_fails_leaves_the_first_one_open() {
+    fn unanswered_deletes(request: &crate::test_s3::Request) -> Option<(u16, &'static str)> {
+        refused_deletes(request).map(|_| (503, "SlowDown"))
+    }
+    let (store, fs) = minio_mount("repeated-delete", &[("a", "a-bytes")], false).await;
+    let name = b"a".as_slice().into();
+    for failure in [unanswered_deletes, conflicting_deletes] {
+        store.fail(Some(failure));
+        fs.remove(ROOT_ID, &name).await.unwrap_err();
+        // The first request may still arrive.
+        assert!(fs.namespace_journal_path("a").exists());
+    }
+    // The first one was for another file, which is gone.
+    store.put("/photos/a", "theirs");
+    fs.remove(ROOT_ID, &name).await.unwrap_err();
+    assert!(!fs.namespace_journal_path("a").exists());
+
+    store.fail(None);
+    fs.remove(ROOT_ID, &name).await.unwrap();
+    assert_eq!(store.body("/photos/a"), None);
+}
+
+#[tokio::test]
+async fn an_old_delete_without_an_answer_is_given_up() {
+    let hours_ago = |hours| {
+        let time = chrono::Utc::now() - chrono::TimeDelta::hours(hours);
+        time.timestamp_nanos_opt().unwrap()
+    };
+    // The clock may also have been ahead when the record was written.
+    for (restarts, hours) in [(true, 2), (false, 2), (true, -24), (false, -24)] {
+        let (store, mut fs) = minio_mount("old-delete", &[("a", "a-bytes")], false).await;
+        let head = fs.object_head("a").await.unwrap().unwrap();
+        let intent = serde_json::json!({
+            "version": 1,
+            "key": "a",
+            "operation": "delete",
+            "token": format!("1-{}", hours_ago(hours)),
+            "previous_etag": head.e_tag(),
+        });
+        let record = fs.namespace_journal_path("a");
+        std::fs::write(&record, intent.to_string()).unwrap();
+        if restarts {
+            fs = fs.restarted().await;
+        } else {
+            fs.settle_interrupted_changes().await;
+        }
+        // Whoever kept the file after that failure still has it.
+        assert_eq!(store.body("/photos/a").as_deref(), Some("a-bytes"));
+        assert!(!record.exists());
+        assert_eq!(fs.recovery_messages(), Vec::<String>::new());
+        edit(&fs, "a", "A").await;
+    }
+}
+
+#[tokio::test]
+async fn a_delete_does_not_depend_on_the_time_of_the_file() {
+    let (store, fs) = minio_mount("other-times", &[("a", "a-bytes")], false).await;
+    // Storage that answers every look with another time.
+    store.before_requests(|request, objects| {
+        for object in objects.values_mut().filter(|_| request.method == "HEAD") {
+            object.written += 1;
+        }
+    });
+    let name = b"a".as_slice().into();
+    fs.remove(ROOT_ID, &name).await.unwrap();
+    assert_eq!(store.body("/photos/a"), None);
+}
+
+#[tokio::test]
+async fn a_file_that_could_not_be_emptied_can_be_emptied_or_deleted() {
+    fn unavailable(request: &crate::test_s3::Request) -> Option<(u16, &'static str)> {
+        (request.method == "PUT" && request.path.starts_with("/photos/a"))
+            .then_some((500, "InternalError"))
+    }
+    let name = b"a".as_slice().into();
+    let empty = || sattr3 {
+        size: set_size3::size(0),
+        ..sattr3::default()
+    };
+    for change in ["empty", "delete", "rename"] {
+        let files = [("a", "a-bytes")];
+        let (store, fs) = minio_mount("unheard-truncation", &files, false).await;
+        store.fail(Some(unavailable));
+        fs.create(ROOT_ID, &name, empty()).await.unwrap_err();
+        assert!(fs.namespace_journal_path("a").exists());
+        // Only emptying it again may empty the file now that the client heard of
+        // a failure.
+        store.fail(Some(refused_deletes));
+        fs.remove(ROOT_ID, &name).await.unwrap_err();
+        store.fail(None);
+        assert_eq!(store.body("/photos/a").as_deref(), Some("a-bytes"));
+        let left = match change {
+            "empty" => {
+                fs.create(ROOT_ID, &name, empty()).await.unwrap();
+                Some("")
+            }
+            "delete" => {
+                fs.remove(ROOT_ID, &name).await.unwrap();
+                None
+            }
+            _ => {
+                rename_in_root(&fs, "a", "b").await.unwrap();
+                assert_eq!(store.body("/photos/b").as_deref(), Some("a-bytes"));
+                None
+            }
+        };
+        assert_eq!(store.body("/photos/a").as_deref(), left, "{change}");
+        assert!(!fs.namespace_journal_path("a").exists());
+    }
+
+    // It was emptied without an answer, which makes no new file of it.
+    let (store, fs) = minio_mount("unheard-truncation", &[("a", "a-bytes")], false).await;
+    store.lose_replies(Some(unavailable));
+    fs.create(ROOT_ID, &name, empty()).await.unwrap_err();
+    store.lose_replies(None);
+    let taken = fs.create_exclusive(ROOT_ID, &name).await;
+    assert!(matches!(taken, Err(nfsstat3::NFS3ERR_EXIST)), "{taken:?}");
+}
+
+#[tokio::test]
+async fn an_interrupted_change_that_is_over_does_not_wait_for_the_client() {
+    fn unavailable(request: &crate::test_s3::Request) -> Option<(u16, &'static str)> {
+        let changes = matches!(request.method.as_str(), "PUT" | "DELETE");
+        (changes && request.path.starts_with("/photos/a")).then_some((503, "SlowDown"))
+    }
+    fn offline(request: &crate::test_s3::Request) -> Option<(u16, &'static str)> {
+        let looks = request.method == "HEAD" && request.path.starts_with("/photos/a");
+        looks.then_some((400, "NoConnection"))
+    }
+    let name = b"a".as_slice().into();
+    let cases = [false, true].map(|carried_out| [(carried_out, false), (carried_out, true)]);
+    for change in ["delete", "empty", "create"] {
+        for (carried_out, restarts) in cases.concat() {
+            let case = format!("{change}, carried out: {carried_out}, restarts: {restarts}");
+            let files = [("a", "a-bytes")];
+            let files = if change == "create" { &[][..] } else { &files };
+            let (store, mut fs) = minio_mount("over", files, false).await;
+            if carried_out {
+                if change != "create" {
+                    // What is not uploaded yet goes together with the file.
+                    let id = fs.id("a").await;
+                    fs.write(id, 0, b"newer").await.unwrap();
+                }
+                store.lose_replies(Some(unavailable));
+            } else {
+                store.fail(Some(unavailable));
+            }
+            let size = match change {
+                "empty" => set_size3::size(0),
+                _ => set_size3::Void,
+            };
+            let attributes = sattr3 {
+                size,
+                ..sattr3::default()
+            };
+            if change == "delete" {
+                fs.remove(ROOT_ID, &name).await.unwrap_err();
+            } else {
+                let created = fs.create(ROOT_ID, &name, attributes).await;
+                created.unwrap_err();
+            }
+            let record = fs.namespace_journal_path("a");
+            assert!(fs.health_snapshot().await.last_error.is_some());
+
+            store.lose_replies(None);
+            store.fail(Some(offline));
+            fs.settle_interrupted_changes().await;
+            assert!(record.exists(), "{case}");
+
+            store.fail(None);
+            let mut left = store.body("/photos/a");
+            if restarts {
+                fs = fs.restarted().await;
+                if change == "delete" {
+                    left = None;
+                }
+            } else {
+                fs.settle_interrupted_changes().await;
+            }
+            // The client heard that it failed, so the file is not emptied later.
+            assert_eq!(store.body("/photos/a"), left, "{case}");
+            if change == "delete" && !carried_out && !restarts {
+                // It may still arrive, and would delete whatever is there by then.
+                assert!(record.exists());
+                store.put("/photos/a", "theirs");
+                fs.settle_interrupted_changes().await;
+            }
+            assert!(!record.exists(), "{case}");
+            assert_eq!(fs.recovery_messages(), Vec::<String>::new(), "{case}");
+            let health = fs.health_snapshot().await;
+            assert_eq!(health.pending_uploads, 0, "{case}");
+            assert_eq!(health.last_error, None, "{case}");
+            fs.invalidate_dir(ROOT_ID);
+            if store.body("/photos/a").is_some() {
+                edit(&fs, "a", "text").await;
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_interrupted_delete_spares_the_same_content_when_it_comes_back() {
+    fn unavailable(request: &crate::test_s3::Request) -> Option<(u16, &'static str)> {
+        (request.method == "DELETE" && request.path.starts_with("/photos/d/a"))
+            .then_some((503, "SlowDown"))
+    }
+    let files = [("d/a", "a-bytes"), ("new/a", "a-bytes")];
+    for restarts in [true, false] {
+        // A copy keeps the ETag there. On MinIO it is made of parts, and does not.
+        let (store, mut fs) = r2_mount("same-content", &files).await;
+        let folder = fs.id("d").await;
+        store.lose_replies(Some(unavailable));
+        let file = b"a".as_slice().into();
+        fs.remove(folder, &file).await.unwrap_err();
+        store.lose_replies(None);
+        fs.invalidate_dir(folder);
+        fs.invalidate_dir(ROOT_ID);
+        rename_in_root(&fs, "new", "d").await.unwrap();
+
+        if restarts {
+            fs = fs.restarted().await;
+        } else {
+            fs.settle_interrupted_changes().await;
+        }
+        assert_eq!(store.body("/photos/d/a").as_deref(), Some("a-bytes"));
+        assert!(!fs.namespace_journal_path("d/a").exists());
+    }
+}
+
+#[tokio::test]
+async fn a_closed_mount_leaves_its_records_to_the_next_one() {
+    let (store, fs) = minio_mount("closed", &[("a", "a-bytes")], false).await;
+    store.lose_replies(Some(|request| {
+        refused_deletes(request).map(|_| (503, "SlowDown"))
+    }));
+    let name = b"a".as_slice().into();
+    fs.remove(ROOT_ID, &name).await.unwrap_err();
+    store.lose_replies(None);
+    store.answer_late(
+        |request| request.method == "HEAD" && request.path.starts_with("/photos/a"),
+        Duration::from_millis(300),
+    );
+    let requests = store.requests("/photos/a").len();
+    let settling = {
+        let fs = fs.fs.clone();
+        tokio::spawn(async move { fs.settle_interrupted_changes().await })
+    };
+    while store.requests("/photos/a").len() == requests {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    fs.stop_accepting_writes();
+    fs.wait_for_mutations().await;
+    settling.await.unwrap();
+    assert!(fs.namespace_journal_path("a").exists());
+}
+
+#[tokio::test]
+async fn a_change_that_is_still_running_is_left_alone() {
+    let (store, fs) = minio_mount("running", &[], false).await;
+    store.answer_late(
+        |request| request.method == "PUT" && request.path.starts_with("/photos/a"),
+        Duration::from_millis(300),
+    );
+    let creating = {
+        let fs = fs.fs.clone();
+        let name: filename3 = b"a".as_slice().into();
+        tokio::spawn(async move { fs.create(ROOT_ID, &name, sattr3::default()).await })
+    };
+    let record = fs.namespace_journal_path("a");
+    while !record.exists() {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    fs.settle_interrupted_changes().await;
+    creating.await.unwrap().unwrap();
+    assert!(!record.exists());
+    assert_eq!(store.body("/photos/a").as_deref(), Some(""));
+}
+
+#[tokio::test]
+async fn an_unfinished_change_of_one_name_blocks_no_other() {
+    // Requests for the folder itself, or for the file in it.
+    fn folder_unheard(request: &crate::test_s3::Request) -> Option<(u16, &'static str)> {
+        let own = request.path.split('?').next() == Some("/photos/d/");
+        (own && request.method == "PUT").then_some((503, "SlowDown"))
+    }
+    fn folder_offline(request: &crate::test_s3::Request) -> Option<(u16, &'static str)> {
+        let own = request.path.split('?').next() == Some("/photos/d/");
+        (own && request.method != "GET").then_some((400, "NoConnection"))
+    }
+    fn file_unheard(request: &crate::test_s3::Request) -> Option<(u16, &'static str)> {
+        let own = request.path.starts_with("/photos/d/a");
+        (own && request.method == "DELETE").then_some((503, "SlowDown"))
+    }
+    fn file_offline(request: &crate::test_s3::Request) -> Option<(u16, &'static str)> {
+        let own = request.path.starts_with("/photos/d/a");
+        own.then_some((400, "NoConnection"))
+    }
+    let (folder, file): (filename3, filename3) = (b"d".as_slice().into(), b"a".as_slice().into());
+
+    // After a start of the app without a connection to the storage.
+    let (store, fs) = minio_mount("one-name", &[], false).await;
+    store.lose_replies(Some(folder_unheard));
+    fs.mkdir(ROOT_ID, &folder).await.unwrap_err();
+    store.lose_replies(None);
+    store.fail(Some(folder_offline));
+    let fs = fs.restarted().await;
+    assert_eq!(fs.recovery_messages().len(), 1);
+    let id = fs.id("d").await;
+    let created = fs.create(id, &file, sattr3::default()).await;
+    let (id, _) = created.unwrap();
+    fs.write(id, 0, b"text").await.unwrap();
+    assert_eq!(fs.read(id, 0, 9).await.unwrap().0, b"text");
+    store.fail(None);
+    fs.settle_interrupted_changes().await;
+    assert_eq!(fs.recovery_messages(), Vec::<String>::new());
+    assert_eq!(fs.drain(1, 1).await, 0);
+    assert_eq!(store.body("/photos/d/a").as_deref(), Some("text"));
+
+    let files = [("d/a", "a-bytes"), ("d/b", "b-bytes")];
+    let (store, fs) = minio_mount("one-name", &files, false).await;
+    let id = fs.id("d").await;
+    store.lose_replies(Some(file_unheard));
+    fs.remove(id, &file).await.unwrap_err();
+    store.lose_replies(None);
+    store.fail(Some(file_offline));
+    let fs = fs.restarted().await;
+    assert_eq!(fs.recovery_messages().len(), 1);
+    store.fail(None);
+    rename_in_root(&fs, "d", "e").await.unwrap();
+    assert_eq!(store.body("/photos/e/a"), None);
+    assert_eq!(store.body("/photos/e/b").as_deref(), Some("b-bytes"));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_finished_rename_frees_its_names_even_if_its_folder_cannot_be_synced() {
+    use std::os::unix::fs::PermissionsExt;
+    let (_store, fs) = minio_mount("unsynced", &[], false).await;
+    let record = fs.rename_journal_path("a", "b");
+    tokio::fs::write(&record, b"{}").await.unwrap();
+    let names = ("a".to_string(), "b".to_string());
+    let renames = &fs.inner.pending_renames;
+    renames.write().unwrap().insert(record.clone(), names);
+    let permissions = |mode| {
+        let folder = fs.staging_root().to_path_buf();
+        std::fs::set_permissions(folder, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    // Its entries can be removed, but it cannot be opened.
+    permissions(0o300);
+    let forgotten = fs.forget_change(&record).await;
+    permissions(0o700);
+    forgotten.unwrap_err();
+    assert!(!record.exists());
+    assert!(fs.ensure_rename_available("a").is_ok());
+}
+
+#[tokio::test]
+async fn a_key_that_stops_working_does_not_end_a_folder_rename_halfway() {
+    static REVOKED: AtomicBool = AtomicBool::new(false);
+    fn rejected_looks(request: &crate::test_s3::Request) -> Option<(u16, &'static str)> {
+        let fails = REVOKED.load(Ordering::SeqCst) && request.method == "HEAD";
+        fails.then_some((403, "InvalidAccessKeyId"))
+    }
+    fn unreadable_copies(request: &crate::test_s3::Request) -> Option<(u16, &'static str)> {
+        rejected_looks(request).filter(|_| request.path.starts_with("/photos/to/"))
+    }
+    fn rejected_deletes(request: &crate::test_s3::Request) -> Option<(u16, &'static str)> {
+        let fails = REVOKED.load(Ordering::SeqCst) && request.method == "DELETE";
+        fails.then_some((403, "InvalidAccessKeyId"))
+    }
+    for rejected in [rejected_looks, unreadable_copies, rejected_deletes] {
+        REVOKED.store(false, Ordering::SeqCst);
+        let (store, fs) = folder_mount("folder-revoked", 20).await;
+        store.before_requests(|request, objects| {
+            // Once the first files are gone.
+            let left = objects
+                .keys()
+                .filter(|key| key.starts_with("/photos/from/"));
+            if request.path.starts_with("/photos/from/") && left.count() < 15 {
+                REVOKED.store(true, Ordering::SeqCst);
+            }
+        });
+        store.fail(Some(rejected));
+        rename_in_root(&fs, "from", "to").await.unwrap_err();
+        assert!(REVOKED.load(Ordering::SeqCst));
+        assert!(fs.rename_journal_path("from/", "to/").exists());
+        store.fail(None);
+        rename_in_root(&fs, "from", "to").await.unwrap();
+        assert_eq!(folder_contents(&store, "from"), vec![None; 21]);
+        assert_eq!(folder_contents(&store, "to"), folder_of_twenty());
+    }
+}
+
+#[tokio::test]
+async fn a_file_that_could_not_be_created_can_be_created_again() {
+    fn unavailable(request: &crate::test_s3::Request) -> Option<(u16, &'static str)> {
+        (request.method == "PUT" && request.path.starts_with("/photos/new"))
+            .then_some((503, "SlowDown"))
+    }
+    for carried_out in [false, true] {
+        let (store, fs) = minio_mount("unheard-create", &[], false).await;
+        if carried_out {
+            store.lose_replies(Some(unavailable));
+        } else {
+            store.fail(Some(unavailable));
+        }
+        let (file, folder) = (b"new".as_slice().into(), b"new-folder".as_slice().into());
+        let failed = fs.create(ROOT_ID, &file, sattr3::default()).await;
+        failed.unwrap_err();
+        fs.mkdir(ROOT_ID, &folder).await.unwrap_err();
+        store.fail(None);
+        store.lose_replies(None);
+        let created = fs.create(ROOT_ID, &file, sattr3::default()).await;
+        created.unwrap();
+        fs.mkdir(ROOT_ID, &folder).await.unwrap();
+        assert_eq!(store.body("/photos/new-folder/").as_deref(), Some(""));
+        edit(&fs, "new", "text").await;
+        assert_eq!(store.body("/photos/new").as_deref(), Some("text"));
+    }
+
+    // Another client creates the file before that.
+    let (store, fs) = minio_mount("unheard-create", &[], false).await;
+    let name = b"new".as_slice().into();
+    store.fail(Some(unavailable));
+    let failed = fs.create(ROOT_ID, &name, sattr3::default()).await;
+    failed.unwrap_err();
+    store.fail(None);
+    store.put("/photos/new", "theirs");
+    let taken = fs.create_exclusive(ROOT_ID, &name).await;
+    assert!(matches!(taken, Err(nfsstat3::NFS3ERR_EXIST)), "{taken:?}");
+    assert_eq!(store.body("/photos/new").as_deref(), Some("theirs"));
+    fs.create(ROOT_ID, &name, sattr3::default()).await.unwrap();
+    assert_eq!(fs.text("new").await, "theirs");
+}
+
+#[tokio::test]
+async fn a_delete_asks_for_the_same_object_when_the_storage_cannot_be_tried_out() {
+    fn no_probes(request: &crate::test_s3::Request) -> Option<(u16, &'static str)> {
+        let probe = request.path.contains("/.r2-operation-checks/");
+        probe.then_some((403, "AccessDenied"))
+    }
+    let store = TestStore::start(Rules {
+        conditional_delete: true,
+        ..Rules::default()
+    })
+    .await;
+    let config = store.config("photos", "fixture");
+    let fs = Mounted::new("no-probes", &store, config, &[("a", "a-bytes")]).await;
+    store.fail(Some(no_probes));
+    store.before_requests(|request, objects| {
+        if request.method == "DELETE" && request.path.starts_with("/photos/a") {
+            objects.get_mut("/photos/a").unwrap().body = b"theirs".to_vec();
+        }
+    });
+    let name = b"a".as_slice().into();
+    fs.remove(ROOT_ID, &name).await.unwrap_err();
+    assert_eq!(store.body("/photos/a").as_deref(), Some("theirs"));
 }

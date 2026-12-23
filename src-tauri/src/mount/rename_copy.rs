@@ -1,9 +1,13 @@
-//! Resumable large NFS rename copies; relay bodies share Move's byte budget.
+//! How an NFS rename copies an object, and resumable copies in parts; relay
+//! bodies share Move's byte budget.
 use super::*;
-use crate::move_transfer::stream::{
-    copy_timeout, data_timeouts,
-    protocol::{attempt_timeout, operation_budget, Payload, RelayBudget, MAX_ATTEMPTS},
-    shared_http_client, MultipartPlan,
+use crate::move_transfer::{
+    planner::SINGLE_COPY_LIMIT,
+    stream::{
+        copy_timeout, copy_timeouts, data_timeouts,
+        protocol::{attempt_timeout, operation_budget, Payload, RelayBudget, MAX_ATTEMPTS},
+        shared_http_client, MultipartPlan,
+    },
 };
 use crate::providers::{
     conditional::Condition,
@@ -12,12 +16,145 @@ use crate::providers::{
 use aws_sdk_s3::presigning::PresigningConfig;
 use std::collections::HashSet;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum RenameCopy {
+    Whole,
+    Parts,
+    Empty,
+}
+
 impl S3NfsFs {
-    pub(super) async fn copy_large_object(
+    /// The copy that cannot replace a target another client has written since
+    /// the rename looked at it. MinIO's CopyObject overwrites whatever is there,
+    /// but a multipart upload is only published by its last request, which MinIO
+    /// checks like any other write.
+    pub(super) async fn rename_copy(&self, object: &RenameObject) -> Result<RenameCopy, nfsstat3> {
+        let replaces = object.replaced_etag.is_some();
+        let when = |matching, create| if replaces { matching } else { create };
+        // R2 has headers of its own for the target of a CopyObject.
+        if object.size <= SINGLE_COPY_LIMIT
+            && (self.is_r2()
+                || self
+                    .condition_supported(when(Condition::CopyMatch, Condition::CopyCreate))
+                    .await?
+                    && self.condition_supported(Condition::CopySource).await?)
+        {
+            return Ok(RenameCopy::Whole);
+        }
+        // An empty object has no parts.
+        let (copy, condition) = if object.size == 0 {
+            (
+                RenameCopy::Empty,
+                when(Condition::PutMatch, Condition::PutCreate),
+            )
+        } else {
+            (
+                RenameCopy::Parts,
+                when(Condition::CompleteMatch, Condition::CompleteCreate),
+            )
+        };
+        if self.condition_supported(condition).await? {
+            Ok(copy)
+        } else {
+            Err(nfsstat3::NFS3ERR_NOTSUPP)
+        }
+    }
+
+    #[allow(deprecated)] // AWS SDK has not exposed a string setter for outgoing Expires.
+    pub(super) async fn copy_empty_object(
+        &self,
+        object: &RenameObject,
+        head: &aws_sdk_s3::operation::head_object::HeadObjectOutput,
+        metadata: HashMap<String, String>,
+    ) -> Result<String, ChangeError> {
+        let request = self
+            .inner
+            .client
+            .put_object()
+            .bucket(&self.inner.bucket)
+            .key(&object.to)
+            .set_metadata(Some(metadata))
+            .set_content_type(head.content_type().map(str::to_string))
+            .set_cache_control(head.cache_control().map(str::to_string))
+            .set_content_disposition(head.content_disposition().map(str::to_string))
+            .set_content_encoding(head.content_encoding().map(str::to_string))
+            .set_content_language(head.content_language().map(str::to_string))
+            .set_expires(head.expires().cloned())
+            .body(ByteStream::from_static(b""));
+        let request = match &object.replaced_etag {
+            Some(etag) => request.if_match(etag),
+            None => request.if_none_match("*"),
+        };
+        let written = request
+            .send()
+            .await
+            .map_err(|e| ChangeError::from_sdk(&e))?;
+        written
+            .e_tag()
+            .map(str::to_string)
+            .ok_or(ChangeError::Unknown(nfsstat3::NFS3ERR_IO))
+    }
+
+    /// A later attempt continues with the parts this one has copied, unless the
+    /// storage refuses the copy.
+    pub(super) async fn copy_in_parts(
         &self,
         object: &RenameObject,
         token: &str,
-    ) -> Result<String, nfsstat3> {
+    ) -> Result<String, ChangeError> {
+        let path = self.copied_parts_path(object, token);
+        let copied = self.run_copy_in_parts(object, token, &path).await;
+        if matches!(copied, Err(ChangeError::Refused(_))) {
+            self.discard_copied_parts(object, token).await;
+        }
+        copied
+    }
+
+    fn copied_parts_path(&self, object: &RenameObject, token: &str) -> PathBuf {
+        let mut hash = std::collections::hash_map::DefaultHasher::new();
+        object.to.hash(&mut hash);
+        self.inner
+            .staging_root
+            .join(format!("rename-part-{token}-{:016x}.json", hash.finish()))
+    }
+
+    /// Forgets the upload in parts that a rename has begun for this object, if
+    /// it has.
+    pub(super) async fn discard_copied_parts(&self, object: &RenameObject, token: &str) {
+        let path = self.copied_parts_path(object, token);
+        let journal = tokio::fs::read(&path).await.unwrap_or_default();
+        let journal: stage::MultipartJournal = serde_json::from_slice(&journal).unwrap_or_default();
+        if let Some(upload_id) = journal.upload_id {
+            let aborted = self
+                .inner
+                .client
+                .abort_multipart_upload()
+                .bucket(&self.inner.bucket)
+                .key(&object.to)
+                .upload_id(upload_id)
+                .send()
+                .await;
+            let left = aborted
+                .err()
+                .filter(|error| s3_error_class(error, true) != StorageErrorClass::NotFound);
+            if let Some(error) = left {
+                log::warn!(
+                    "mount: parts of \"{}\" stay in the bucket: {}",
+                    object.to,
+                    describe_s3_error(&error)
+                );
+            }
+        }
+        let _ = tokio::fs::remove_file(path).await;
+    }
+
+    #[allow(deprecated)] // AWS SDK has not exposed a string setter for outgoing Expires.
+    async fn run_copy_in_parts(
+        &self,
+        object: &RenameObject,
+        token: &str,
+        path: &Path,
+    ) -> Result<String, ChangeError> {
         let config = self
             .inner
             .transfer_config
@@ -29,20 +166,14 @@ impl S3NfsFs {
             Condition::CompleteCreate
         };
         if !self.condition_supported(condition).await? {
-            return Err(nfsstat3::NFS3ERR_NOTSUPP);
+            return Err(nfsstat3::NFS3ERR_NOTSUPP.into());
         }
         let server_parts = object.source_version.is_some()
             || self.condition_supported(Condition::PartCopySource).await?;
-        let mut hash = std::collections::hash_map::DefaultHasher::new();
-        object.to.hash(&mut hash);
-        let path = self
-            .inner
-            .staging_root
-            .join(format!("rename-part-{token}-{:016x}.json", hash.finish()));
-        let mut journal: stage::MultipartJournal = match tokio::fs::read(&path).await {
+        let mut journal: stage::MultipartJournal = match tokio::fs::read(path).await {
             Ok(bytes) => serde_json::from_slice(&bytes).map_err(|_| nfsstat3::NFS3ERR_IO)?,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Default::default(),
-            Err(_) => return Err(nfsstat3::NFS3ERR_IO),
+            Err(_) => return Err(nfsstat3::NFS3ERR_IO.into()),
         };
         let plan = MultipartPlan::new(
             config,
@@ -53,7 +184,7 @@ impl S3NfsFs {
         journal.part_size = plan.part_size;
         if journal.precondition.is_none() {
             if journal.completing {
-                return Err(nfsstat3::NFS3ERR_IO);
+                return Err(nfsstat3::NFS3ERR_IO.into());
             }
             journal.precondition = Some(match &object.replaced_etag {
                 Some(etag) => stage::PublicationGuard::Match { etag: etag.clone() },
@@ -62,7 +193,7 @@ impl S3NfsFs {
         }
         let guard = journal.precondition.clone().ok_or(nfsstat3::NFS3ERR_IO)?;
         if !guard.is_valid() {
-            return Err(nfsstat3::NFS3ERR_IO);
+            return Err(nfsstat3::NFS3ERR_IO.into());
         }
         if journal.completing {
             let current = self.object_head(&object.to).await?;
@@ -75,12 +206,11 @@ impl S3NfsFs {
                 })
                 .transpose()?;
             if !guard.matches(etag) {
-                return Err(nfsstat3::NFS3ERR_IO);
+                // This copy was published after all, which `copy_renamed` finds
+                // out, or another client was faster.
+                return Err(ChangeError::Refused(nfsstat3::NFS3ERR_IO));
             }
         }
-        stage::write_json_atomic(&path, &journal)
-            .await
-            .map_err(|_| nfsstat3::NFS3ERR_IO)?;
         let request = self
             .inner
             .client
@@ -100,11 +230,11 @@ impl S3NfsFs {
             }
         })
         .await
-        .map_err(|error| self.map_operation_error("HEAD", error))?;
+        .map_err(|error| self.change_error("HEAD", error))?;
         if head.e_tag() != Some(object.source_etag.as_str())
             || head.content_length() != Some(object.size as i64)
         {
-            return Err(nfsstat3::NFS3ERR_IO);
+            return Err(ChangeError::Refused(nfsstat3::NFS3ERR_IO));
         }
         if journal.upload_id.is_some() {
             let mut marker: Option<String> = None;
@@ -160,7 +290,7 @@ impl S3NfsFs {
                         journal.completing = false;
                         break;
                     }
-                    Err(error) => return Err(self.map_operation_error("ListParts", error)),
+                    Err(error) => return Err(self.change_error("ListParts", error)),
                 };
                 for part in page.parts() {
                     let number = part.part_number().ok_or(nfsstat3::NFS3ERR_IO)?;
@@ -175,7 +305,7 @@ impl S3NfsFs {
                         part.e_tag().ok_or(nfsstat3::NFS3ERR_IO)?.to_string(),
                     )?;
                     if size != receipt.size {
-                        return Err(nfsstat3::NFS3ERR_IO);
+                        return Err(nfsstat3::NFS3ERR_IO.into());
                     }
                     reconciler.accept(receipt).map_err(|message| {
                         log::error!("mount: invalid rename ListParts receipt: {message}");
@@ -191,7 +321,7 @@ impl S3NfsFs {
                     .ok_or(nfsstat3::NFS3ERR_IO)?
                     .to_string();
                 if !seen.insert(next.clone()) {
-                    return Err(nfsstat3::NFS3ERR_IO);
+                    return Err(nfsstat3::NFS3ERR_IO.into());
                 }
                 marker = Some(next);
             }
@@ -202,7 +332,7 @@ impl S3NfsFs {
                     .map(|(number, part)| (number, part.etag))
                     .collect();
             }
-            stage::write_json_atomic(&path, &journal)
+            stage::write_json_atomic(path, &journal)
                 .await
                 .map_err(|_| nfsstat3::NFS3ERR_IO)?;
         }
@@ -221,11 +351,12 @@ impl S3NfsFs {
                 .set_cache_control(head.cache_control().map(str::to_string))
                 .set_content_disposition(head.content_disposition().map(str::to_string))
                 .set_content_language(head.content_language().map(str::to_string))
+                .set_expires(head.expires().cloned())
                 .send()
                 .await
-                .map_err(|e| map_s3_error(&e))?;
+                .map_err(|e| ChangeError::from_sdk(&e))?;
             journal.upload_id = Some(created.upload_id().ok_or(nfsstat3::NFS3ERR_IO)?.into());
-            stage::write_json_atomic(&path, &journal)
+            stage::write_json_atomic(path, &journal)
                 .await
                 .map_err(|_| nfsstat3::NFS3ERR_IO)?;
         }
@@ -262,22 +393,25 @@ impl S3NfsFs {
             match result {
                 Ok(Some((number, etag))) => {
                     journal.parts.insert(number, etag);
-                    stage::write_json_atomic(&path, &journal)
-                        .await
-                        .map_err(|_| nfsstat3::NFS3ERR_IO)?;
+                    // The last one is saved with the next step.
+                    if journal.parts.len() < plan.total_parts as usize {
+                        stage::write_json_atomic(path, &journal)
+                            .await
+                            .map_err(|_| nfsstat3::NFS3ERR_IO)?;
+                    }
                 }
                 Ok(None) => {}
-                Err(status) if first_error.is_none() => {
-                    first_error = Some(status);
+                Err(error) if first_error.is_none() => {
+                    first_error = Some(error);
                 }
                 Err(_) => {}
             }
         }
-        if let Some(status) = first_error {
-            return Err(status);
+        if let Some(error) = first_error {
+            return Err(error);
         }
         journal.completing = true;
-        stage::write_json_atomic(&path, &journal)
+        stage::write_json_atomic(path, &journal)
             .await
             .map_err(|_| nfsstat3::NFS3ERR_IO)?;
         let receipts = journal
@@ -316,20 +450,27 @@ impl S3NfsFs {
             stage::PublicationGuard::Absent => request.if_none_match("*"),
             stage::PublicationGuard::Match { etag } => request.if_match(etag),
         };
+        let request = request
+            .customize()
+            .config_override(copy_timeouts(object.size));
         match request.send().await {
             Ok(output) => {
-                let etag = output.e_tag().ok_or(nfsstat3::NFS3ERR_IO)?.to_string();
+                let etag = output
+                    .e_tag()
+                    .ok_or(ChangeError::Unknown(nfsstat3::NFS3ERR_IO))?
+                    .to_string();
                 let _ = tokio::fs::remove_file(path).await;
                 Ok(etag)
             }
             Err(error) => {
-                if !upload_error(&error).uncertain {
+                let error = ChangeError::from_sdk(&error);
+                if !matches!(error, ChangeError::Unknown(_)) {
                     journal.completing = false;
-                    stage::write_json_atomic(&path, &journal)
+                    stage::write_json_atomic(path, &journal)
                         .await
                         .map_err(|_| nfsstat3::NFS3ERR_IO)?;
                 }
-                Err(map_s3_error(&error))
+                Err(error)
             }
         }
     }
@@ -359,7 +500,7 @@ impl S3NfsFs {
         server_parts: bool,
         number: i32,
         plan: &MultipartPlan,
-    ) -> Result<(i32, String), nfsstat3> {
+    ) -> Result<(i32, String), ChangeError> {
         let (start, end) = plan.range(number, object.size);
         let length = end - start + 1;
         if !server_parts {
@@ -407,7 +548,7 @@ impl S3NfsFs {
                     .ok_or_else(|| AttemptError::permanent("UploadPart returned no ETag"))
             })
             .await
-            .map_err(|error| self.map_operation_error("UploadPart", error))?;
+            .map_err(|error| self.change_error("UploadPart", error))?;
             return Ok((number, etag));
         }
 
@@ -420,7 +561,8 @@ impl S3NfsFs {
             .upload_id(upload_id)
             .part_number(number)
             .copy_source(source)
-            .copy_source_range(format!("bytes={start}-{end}"));
+            // S3 refuses a range of a small object.
+            .set_copy_source_range((plan.total_parts > 1).then(|| format!("bytes={start}-{end}")));
         let request = if object.source_version.is_some() {
             request
         } else {
@@ -434,7 +576,7 @@ impl S3NfsFs {
             object.source_version.as_deref().unwrap_or_default(),
             object.to
         );
-        // Each attempt is bounded by the client's own operation timeout.
+        let length = end - start + 1;
         let context = self.read_operation_context(
             OperationKind::UploadPartCopy,
             &scope,
@@ -445,6 +587,8 @@ impl S3NfsFs {
             let request = request.clone();
             async move {
                 let response = request
+                    .customize()
+                    .config_override(copy_timeouts(length))
                     .send()
                     .await
                     .map_err(|error| AttemptError::from_sdk(&error))?;
@@ -457,7 +601,7 @@ impl S3NfsFs {
             }
         })
         .await
-        .map_err(|error| self.map_operation_error("UploadPartCopy", error))?;
+        .map_err(|error| self.change_error("UploadPartCopy", error))?;
         Ok((number, etag))
     }
 
@@ -466,7 +610,7 @@ impl S3NfsFs {
         object: &RenameObject,
         start: u64,
         end: u64,
-    ) -> Result<Payload, nfsstat3> {
+    ) -> Result<Payload, ChangeError> {
         let http = shared_http_client().map_err(|_| nfsstat3::NFS3ERR_IO)?;
         let paused = AtomicBool::new(false);
         let length = end - start + 1;
@@ -543,7 +687,7 @@ impl S3NfsFs {
         })
         .await
         .map(|fetched| reservation.into_payload(fetched))
-        .map_err(|error| self.map_operation_error("GET", error))
+        .map_err(|error| self.change_error("GET", error))
     }
 }
 

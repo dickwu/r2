@@ -32,8 +32,8 @@ use crate::providers::operation::{
     OperationKind, OperationMetrics,
 };
 use crate::providers::resources::{ByteLease, ResourceKind};
-use crate::providers::s3_client::{describe_s3_error, StorageErrorClass};
-use futures_util::{stream, StreamExt};
+use crate::providers::s3_client::{describe_s3_error, s3_error_class, StorageErrorClass};
+use futures_util::{stream, StreamExt, TryStreamExt};
 use nfsserve::nfs::{
     cookieverf3, fattr3, fileid3, filename3, ftype3, nfs_fh3, nfspath3, nfsstat3, nfstime3, sattr3,
     set_atime, set_mtime, set_size3, specdata3,
@@ -86,7 +86,9 @@ fn permission_modes(windows_client: bool, read_only: bool) -> (u32, u32) {
 /// Move, which has progress, pause and resume.
 const MAX_RENAME_KEYS: usize = 1000;
 /// Server-side copies issued at once while renaming a directory.
-const RENAME_COPY_CONCURRENCY: usize = 8;
+const RENAME_CONCURRENCY: usize = 8;
+/// How often, at most, the journal of a running rename records single objects.
+const RENAME_SAVE_INTERVAL: Duration = Duration::from_secs(1);
 /// Times an operation re-derives the key it has to fence after finding that
 /// a rename moved it during the fence wait. Each retry follows a rename that
 /// completed in between, so running out means the name is being moved
@@ -529,6 +531,179 @@ struct RenameJournal {
     objects: Vec<RenameObject>,
 }
 
+/// The journal of a rename while it runs. That of a large folder is large, so
+/// the progress on single objects is saved at most once a second: a resumed
+/// rename finds out by itself what a crash lost of it.
+struct RunningRename<'a> {
+    path: &'a Path,
+    journal: RenameJournal,
+    saved: Instant,
+}
+impl RunningRename<'_> {
+    async fn save(&mut self) -> Result<(), nfsstat3> {
+        stage::write_json_atomic(self.path, &self.journal)
+            .await
+            .map_err(|_| nfsstat3::NFS3ERR_IO)?;
+        self.saved = Instant::now();
+        Ok(())
+    }
+
+    /// Records that the objects in one of these phases are about to take the
+    /// next step, before the first of them does, and returns their indices.
+    async fn enter(&mut self, phases: &[&str], next: &str) -> Result<Vec<usize>, nfsstat3> {
+        let mut entered = Vec::new();
+        for (index, object) in self.journal.objects.iter_mut().enumerate() {
+            if phases.contains(&object.phase.as_str()) {
+                object.phase = next.into();
+                entered.push(index);
+            }
+        }
+        self.save().await?;
+        Ok(entered)
+    }
+
+    /// Takes that step, several objects at a time, until one fails in a way that
+    /// `stops` the others. `step` returns the phase its object reached, and the
+    /// ETag of a new copy.
+    async fn advance<S, F>(
+        self,
+        entered: Vec<usize>,
+        stops: impl Fn(&ChangeError) -> bool,
+        step: S,
+    ) -> (Self, Vec<ChangeError>)
+    where
+        S: Fn(RenameObject) -> F,
+        F: std::future::Future<Output = Result<(&'static str, Option<String>), ChangeError>>,
+    {
+        let rename = AsyncMutex::new(self);
+        let stopped = AtomicBool::new(false);
+        let failures = stream::iter(entered)
+            .map(|index| {
+                let (rename, stopped, stops, step) = (&rename, &stopped, &stops, &step);
+                async move {
+                    if stopped.load(Ordering::SeqCst) {
+                        return None;
+                    }
+                    let object = rename.lock().await.journal.objects[index].clone();
+                    let failure = async {
+                        let (phase, copy) = step(object).await?;
+                        let mut rename = rename.lock().await;
+                        let object = &mut rename.journal.objects[index];
+                        object.phase = phase.into();
+                        object.destination_etag = copy.or(object.destination_etag.take());
+                        if rename.saved.elapsed() >= RENAME_SAVE_INTERVAL {
+                            rename.save().await?;
+                        }
+                        Ok::<_, ChangeError>(())
+                    }
+                    .await
+                    .err();
+                    stopped.fetch_or(failure.as_ref().is_some_and(stops), Ordering::SeqCst);
+                    failure
+                }
+            })
+            .buffer_unordered(RENAME_CONCURRENCY)
+            .collect::<Vec<_>>()
+            .await;
+        (
+            rename.into_inner(),
+            failures.into_iter().flatten().collect(),
+        )
+    }
+}
+
+/// Points a stage at its renamed key, and its next upload at the copy there:
+/// one made in parts has another ETag than its source.
+fn follow_rename(stage: &mut Stage, new_key: String, moved: &[RenameObject]) {
+    let object = moved.iter().find(|object| object.from == stage.key);
+    if let Some(object) = object {
+        let uploaded = stage::PublicationGuard::Match {
+            etag: object.source_etag.clone(),
+        };
+        if stage.publication_guard.as_ref() == Some(&uploaded) {
+            stage.publication_guard = object
+                .destination_etag
+                .clone()
+                .map(|etag| stage::PublicationGuard::Match { etag });
+        }
+    }
+    stage.key = new_key;
+}
+
+/// Whether this object is the copy made by the rename with this token.
+fn is_copy_of_rename(
+    head: &aws_sdk_s3::operation::head_object::HeadObjectOutput,
+    token: &str,
+) -> bool {
+    head.metadata()
+        .and_then(|metadata| metadata.get("r2-rename-operation"))
+        .is_some_and(|operation| operation == token)
+}
+
+/// How a rename ended whose copies were all made.
+struct Renamed {
+    objects: Vec<RenameObject>,
+    /// What the client hears if sources are left, because the storage refuses to
+    /// delete them or another client has changed them since.
+    left: Option<nfsstat3>,
+}
+
+/// Why a change to the bucket did not succeed.
+#[derive(Debug, Clone, Copy)]
+enum ChangeError {
+    /// It was not made, and repeating it is no use: the storage refused it, or
+    /// another client was faster.
+    Refused(nfsstat3),
+    /// It was not made, but may work later.
+    NotNow(nfsstat3),
+    /// It may have been made.
+    Unknown(nfsstat3),
+}
+impl ChangeError {
+    fn from_sdk<E>(error: &SdkError<E>) -> Self
+    where
+        E: ProvideErrorMetadata,
+    {
+        let status = map_s3_error(error);
+        let http = error.raw_response().map(|r| r.status().as_u16());
+        // The storage rejects the account's key, whatever it is used for.
+        let bad_key = http == Some(401)
+            || matches!(
+                error.code(),
+                Some("InvalidAccessKeyId" | "SignatureDoesNotMatch" | "ExpiredToken")
+            );
+        match s3_error_class(error, true) {
+            StorageErrorClass::OutcomeUnknown => Self::Unknown(status),
+            StorageErrorClass::Transient => Self::NotNow(status),
+            StorageErrorClass::NeedsAuth if bad_key => Self::NotNow(status),
+            // Another change of the same object is under way.
+            StorageErrorClass::Conflict if http == Some(409) => Self::NotNow(status),
+            _ => Self::Refused(status),
+        }
+    }
+
+    fn status(self) -> nfsstat3 {
+        match self {
+            Self::Refused(status) | Self::NotNow(status) | Self::Unknown(status) => status,
+        }
+    }
+
+    fn is_refusal(&self) -> bool {
+        matches!(self, Self::Refused(_))
+    }
+}
+/// What fails on the way to the change itself.
+impl From<nfsstat3> for ChangeError {
+    fn from(status: nfsstat3) -> Self {
+        match status {
+            nfsstat3::NFS3ERR_ACCES | nfsstat3::NFS3ERR_NOTSUPP | nfsstat3::NFS3ERR_FBIG => {
+                Self::Refused(status)
+            }
+            _ => Self::NotNow(status),
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 struct UploadFailure {
     message: String,
@@ -553,7 +728,6 @@ fn upload_error<E>(error: &SdkError<E>) -> UploadFailure
 where
     E: ProvideErrorMetadata + std::error::Error + 'static,
 {
-    use crate::providers::s3_client::{s3_error_class, StorageErrorClass};
     let class = s3_error_class(error, true);
     UploadFailure {
         message: format!("{}: {}", class.label(), describe_s3_error(error)),
@@ -674,7 +848,8 @@ pub struct FsInner {
     io_health: std::sync::Mutex<IoHealth>,
     stage_health: std::sync::Mutex<HashMap<fileid3, StageHealthStats>>,
     quarantined: RwLock<Vec<stage::StageRecovery>>,
-    recovery_errors: std::sync::Mutex<Vec<String>>,
+    /// What the start of the mount could not finish, by its record.
+    recovery_errors: std::sync::Mutex<BTreeMap<PathBuf, String>>,
 }
 
 impl S3NfsFs {
@@ -731,7 +906,7 @@ impl S3NfsFs {
                 io_health: std::sync::Mutex::new(IoHealth::default()),
                 stage_health: std::sync::Mutex::new(HashMap::new()),
                 quarantined: RwLock::new(Vec::new()),
-                recovery_errors: std::sync::Mutex::new(Vec::new()),
+                recovery_errors: std::sync::Mutex::new(BTreeMap::new()),
             }),
         }
     }
@@ -777,6 +952,58 @@ impl S3NfsFs {
             .supports_condition(condition)
             .await
             .map_err(|_| nfsstat3::NFS3ERR_IO)
+    }
+
+    /// Whether a DELETE names the ETag of the object it is meant for. AWS
+    /// compares it; R2 and MinIO are known to delete whatever is at the key.
+    /// Finding out can take a while, so ask before the last look at an object.
+    /// Without an answer the ETag is named: that can only help.
+    async fn deletes_are_checked(&self) -> bool {
+        self.condition_supported(crate::providers::conditional::Condition::DeleteMatch)
+            .await
+            .unwrap_or(true)
+    }
+
+    /// Delete the object that was `seen` this moment, but only if it is still the
+    /// one with this ETag. Where the storage does not check that itself, the look
+    /// right before the request has to do, and only a write within that one round
+    /// trip could be lost.
+    ///
+    /// The request names no version. In a bucket that keeps versions it hides
+    /// the file and keeps its history; deleting a version is for good and brings
+    /// back the one before it.
+    async fn delete_unchanged(
+        &self,
+        key: &str,
+        seen: Option<aws_sdk_s3::operation::head_object::HeadObjectOutput>,
+        etag: &str,
+        checked: bool,
+    ) -> Result<(), ChangeError> {
+        // If DELETE committed before a lost reply, absence is convergence.
+        let Some(head) = seen else {
+            return Ok(());
+        };
+        // Another writer replaced it.
+        if head.e_tag() != Some(etag) {
+            return Err(ChangeError::Refused(nfsstat3::NFS3ERR_IO));
+        }
+        self.inner
+            .client
+            .delete_object()
+            .bucket(&self.inner.bucket)
+            .key(key)
+            .set_if_match(checked.then(|| etag.to_string()))
+            .send()
+            .await
+            .map_err(|e| ChangeError::from_sdk(&e))?;
+        Ok(())
+    }
+
+    fn is_r2(&self) -> bool {
+        matches!(
+            self.inner.transfer_config.get(),
+            Some(crate::move_transfer::config::MoveConfig::R2(_))
+        )
     }
 
     fn progress(&self) -> Option<&MountProgress> {
@@ -943,6 +1170,18 @@ impl S3NfsFs {
             StorageErrorClass::NeedsAuth => nfsstat3::NFS3ERR_ACCES,
             StorageErrorClass::NotFound => nfsstat3::NFS3ERR_NOENT,
             _ => nfsstat3::NFS3ERR_IO,
+        }
+    }
+
+    /// For a request that a change to the bucket depends on.
+    fn change_error(&self, label: &str, error: OperationError) -> ChangeError {
+        let passing = self.inner.aborted.load(Ordering::SeqCst)
+            || matches!(error.class(), StorageErrorClass::Transient);
+        let status = self.map_operation_error(label, error);
+        if passing {
+            ChangeError::NotNow(status)
+        } else {
+            ChangeError::Refused(status)
         }
     }
 
@@ -1125,7 +1364,8 @@ impl S3NfsFs {
             .recovery_errors
             .lock()
             .unwrap_or_else(|error| error.into_inner())
-            .first()
+            .values()
+            .next()
         {
             health.last_error = Some(error.clone());
         }
@@ -2159,7 +2399,9 @@ impl S3NfsFs {
         }
     }
 
-    async fn ensure_key_settled(&self, key: &str) -> Result<(), nfsstat3> {
+    /// Refuses to change a key while an earlier change of it is unsettled. See
+    /// `settle_change` for the rest.
+    async fn ensure_key_settled(&self, key: &str) -> Result<bool, nfsstat3> {
         let id = self
             .inner
             .inodes
@@ -2182,13 +2424,7 @@ impl S3NfsFs {
         }
         // An uncertain namespace mutation can outlive its local Future. Do
         // not publish another generation or delete this key while it remains.
-        if tokio::fs::try_exists(self.namespace_journal_path(key))
-            .await
-            .map_err(|_| nfsstat3::NFS3ERR_IO)?
-        {
-            return Err(nfsstat3::NFS3ERR_IO);
-        }
-        Ok(())
+        self.settle_change(key).await
     }
 
     fn namespace_journal_path(&self, key: &str) -> PathBuf {
@@ -2202,35 +2438,24 @@ impl S3NfsFs {
     /// Server-side copy. No bytes travel through this machine, which is what
     /// makes a rename inside a mount as cheap as the app's own move.
     #[allow(deprecated)] // SDK copy builder still accepts parsed Expires only.
-    async fn copy_object(&self, object: &RenameObject, token: &str) -> Result<String, nfsstat3> {
-        if object.size > 5 * 1024u64.pow(3) {
-            return self.copy_large_object(object, token).await;
+    async fn copy_object(&self, object: &RenameObject, token: &str) -> Result<String, ChangeError> {
+        let copy = self.rename_copy(object).await?;
+        if copy == rename_copy::RenameCopy::Parts {
+            return self.copy_in_parts(object, token).await;
         }
         let head = self
             .object_head(&object.from)
             .await?
-            .ok_or(nfsstat3::NFS3ERR_NOENT)?;
+            .ok_or(ChangeError::Refused(nfsstat3::NFS3ERR_NOENT))?;
         if head.e_tag() != Some(object.source_etag.as_str())
             || head.content_length() != Some(object.size as i64)
         {
-            return Err(nfsstat3::NFS3ERR_IO);
+            return Err(ChangeError::Refused(nfsstat3::NFS3ERR_IO));
         }
         let mut metadata = head.metadata().cloned().unwrap_or_default();
         metadata.insert("r2-rename-operation".into(), token.to_string());
-        let is_r2 = matches!(
-            self.inner.transfer_config.get(),
-            Some(crate::move_transfer::config::MoveConfig::R2(_))
-        );
-        if !is_r2
-            && !self
-                .condition_supported(if object.replaced_etag.is_some() {
-                    crate::providers::conditional::Condition::CopyMatch
-                } else {
-                    crate::providers::conditional::Condition::CopyCreate
-                })
-                .await?
-        {
-            return Err(nfsstat3::NFS3ERR_NOTSUPP);
+        if copy == rename_copy::RenameCopy::Empty {
+            return self.copy_empty_object(object, &head, metadata).await;
         }
         let request = self
             .inner
@@ -2248,10 +2473,12 @@ impl S3NfsFs {
             .set_content_encoding(head.content_encoding().map(str::to_string))
             .set_content_language(head.content_language().map(str::to_string))
             .set_expires(head.expires().cloned());
-        let result = if is_r2 {
+        let timeouts = crate::move_transfer::stream::copy_timeouts(object.size);
+        let result = if self.is_r2() {
             let previous = object.replaced_etag.clone();
             request
                 .customize()
+                .config_override(timeouts)
                 .mutate_request(move |request| {
                     if let Some(etag) = &previous {
                         request
@@ -2265,17 +2492,152 @@ impl S3NfsFs {
                 })
                 .send()
                 .await
-        } else if let Some(etag) = &object.replaced_etag {
-            request.if_match(etag).send().await
         } else {
-            request.if_none_match("*").send().await
+            let request = match &object.replaced_etag {
+                Some(etag) => request.if_match(etag),
+                None => request.if_none_match("*"),
+            };
+            request.customize().config_override(timeouts).send().await
         }
-        .map_err(|e| map_s3_error(&e))?;
+        .map_err(|e| ChangeError::from_sdk(&e))?;
         result
             .copy_object_result()
             .and_then(|r| r.e_tag())
             .map(str::to_string)
-            .ok_or(nfsstat3::NFS3ERR_IO)
+            .ok_or(ChangeError::Unknown(nfsstat3::NFS3ERR_IO))
+    }
+
+    /// Copies an object for a rename. An earlier attempt at the rename may have
+    /// made the copy without hearing of it, or its request may arrive only now.
+    async fn copy_renamed(
+        &self,
+        object: &RenameObject,
+        token: &str,
+        resumed: bool,
+    ) -> Result<String, ChangeError> {
+        if !resumed {
+            return self.copy_object(object, token).await;
+        }
+        if let Some(etag) = self.finished_copy(object, token).await? {
+            self.discard_copied_parts(object, token).await;
+            return Ok(etag);
+        }
+        match self.copy_object(object, token).await {
+            Err(refusal @ ChangeError::Refused(_)) => {
+                self.finished_copy(object, token).await?.ok_or(refusal)
+            }
+            copied => copied,
+        }
+    }
+
+    /// The ETag of the copy that this rename has made of an object already.
+    async fn finished_copy(
+        &self,
+        object: &RenameObject,
+        token: &str,
+    ) -> Result<Option<String>, ChangeError> {
+        let copy = self.object_head(&object.to).await?.filter(|head| {
+            is_copy_of_rename(head, token) && head.content_length() == Some(object.size as i64)
+        });
+        let Some(copy) = copy else {
+            return Ok(None);
+        };
+        let etag = copy.e_tag().ok_or(nfsstat3::NFS3ERR_IO)?.to_string();
+        let source = self.object_head(&object.from).await?;
+        if source.as_ref().and_then(|head| head.e_tag()) != Some(object.source_etag.as_str()) {
+            // Another client has changed or deleted the source since. There is
+            // nothing to compare the copy with, and nothing to delete.
+            return Ok(Some(etag));
+        }
+        use crate::db::move_sessions::SourceIdentity;
+        use crate::move_transfer::planner::{verify_object_content, ObjectRead};
+        let source = SourceIdentity {
+            size: object.size,
+            etag: object.source_etag.clone(),
+            version_id: object.source_version.clone(),
+        };
+        let destination = SourceIdentity {
+            size: object.size,
+            etag: etag.clone(),
+            version_id: copy
+                .version_id()
+                .filter(|v| *v != "null")
+                .map(str::to_string),
+        };
+        let read = |key, identity| ObjectRead {
+            client: &self.inner.client,
+            bucket: &self.inner.bucket,
+            key,
+            identity,
+            endpoint: self.storage_endpoint().to_string(),
+            scope: self.storage_scope(key),
+        };
+        let paused = AtomicBool::new(false);
+        verify_object_content(
+            read(&object.from, &source),
+            read(&object.to, &destination),
+            &self.inner.aborted,
+            &paused,
+        )
+        .await
+        .map_err(|_| nfsstat3::NFS3ERR_IO)?;
+        Ok(Some(etag))
+    }
+
+    /// Deletes the source of a copy that is still in place.
+    async fn delete_renamed(
+        &self,
+        object: &RenameObject,
+        token: &str,
+        checked: bool,
+    ) -> Result<(), ChangeError> {
+        // Some sources may be gone already, so whatever stands in the way of a
+        // look must pass: the rename may not end here.
+        let copy = self.object_head(&object.to).await;
+        let copy = copy.map_err(ChangeError::NotNow)?;
+        // The source comes last. What another client writes from here on is lost
+        // if the storage does not check the ETag.
+        let source = self.object_head(&object.from).await;
+        let source = source.map_err(ChangeError::NotNow)?;
+        let in_place = copy.is_some_and(|copy| {
+            copy.e_tag() == object.destination_etag.as_deref() && is_copy_of_rename(&copy, token)
+        });
+        // Without a source there is nothing left to do: a crash can hide that it
+        // was deleted, and the copy may have been changed since.
+        if source.is_some() && !in_place {
+            return Err(ChangeError::Refused(nfsstat3::NFS3ERR_IO));
+        }
+        self.delete_unchanged(&object.from, source, &object.source_etag, checked)
+            .await
+    }
+
+    /// What a rename is about to copy, and what it replaces.
+    async fn rename_object(&self, from: String, to: String) -> Result<RenameObject, nfsstat3> {
+        let head = self
+            .object_head(&from)
+            .await?
+            .ok_or(nfsstat3::NFS3ERR_NOENT)?;
+        let replaced_etag = self
+            .object_head(&to)
+            .await?
+            .map(|head| head.e_tag().ok_or(nfsstat3::NFS3ERR_IO).map(str::to_string))
+            .transpose()?;
+        Ok(RenameObject {
+            from,
+            to,
+            source_etag: head.e_tag().ok_or(nfsstat3::NFS3ERR_IO)?.to_string(),
+            size: head
+                .content_length()
+                .filter(|n| *n >= 0)
+                .ok_or(nfsstat3::NFS3ERR_IO)? as u64,
+            destination_etag: None,
+            phase: "pending".into(),
+            replaced_etag,
+            source_version: head
+                .version_id()
+                .filter(|v| *v != "null" && !v.is_empty())
+                .map(str::to_string),
+        })
     }
 
     fn rename_journal_path(&self, from: &str, to: &str) -> PathBuf {
@@ -2287,49 +2649,25 @@ impl S3NfsFs {
             .join(format!("rename-{:016x}.json", hash.finish()))
     }
 
-    async fn preflight_rename(&self, objects: &[RenameObject]) -> Result<(), nfsstat3> {
-        use crate::providers::conditional::Condition;
-        let is_r2 = matches!(
-            self.inner.transfer_config.get(),
-            Some(crate::move_transfer::config::MoveConfig::R2(_))
-        );
-        for object in objects {
-            if object.source_version.is_none()
-                && !self.condition_supported(Condition::DeleteMatch).await?
-            {
-                return Err(nfsstat3::NFS3ERR_NOTSUPP);
-            }
-            let multipart = object.size > 5 * 1024u64.pow(3);
-            if !multipart && is_r2 {
-                continue;
-            }
-            let destination = match (multipart, object.replaced_etag.is_some()) {
-                (true, true) => Condition::CompleteMatch,
-                (true, false) => Condition::CompleteCreate,
-                (false, true) => Condition::CopyMatch,
-                (false, false) => Condition::CopyCreate,
-            };
-            if !self.condition_supported(destination).await?
-                || (!multipart && !self.condition_supported(Condition::CopySource).await?)
-            {
-                return Err(nfsstat3::NFS3ERR_NOTSUPP);
-            }
-        }
-        Ok(())
-    }
-
     /// Persist each actual key pair and phase, not its unordered completion
     /// position. A partial rename resumes this journal without recopying a
     /// verified destination. Copies are retained on error: unconditional
     /// rollback could erase another writer's replacement.
+    ///
+    /// The journal of a failed rename stays, and blocks both names, only while
+    /// the rename may still go on. If the storage refuses a copy, the rename is
+    /// over, with every source in place. If it refuses to delete a source, or
+    /// another client has changed one, the rename ends without that source; the
+    /// caller removes the journal then, after the local changes that go with it.
     async fn rename_objects(
         &self,
         from: &str,
         to: &str,
         pairs: Vec<(String, String)>,
-    ) -> Result<(), nfsstat3> {
+    ) -> Result<Renamed, nfsstat3> {
         let path = self.rename_journal_path(from, to);
-        let mut journal = match tokio::fs::read(&path).await {
+        let mut resumed = true;
+        let journal = match tokio::fs::read(&path).await {
             Ok(bytes) => {
                 let value: RenameJournal =
                     serde_json::from_slice(&bytes).map_err(|_| nfsstat3::NFS3ERR_IO)?;
@@ -2339,40 +2677,20 @@ impl S3NfsFs {
                 value
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                resumed = false;
                 tokio::fs::create_dir_all(&self.inner.staging_root)
                     .await
                     .map_err(|_| nfsstat3::NFS3ERR_IO)?;
-                let mut objects = Vec::with_capacity(pairs.len());
-                for (from, to) in pairs {
-                    let head = self
-                        .object_head(&from)
-                        .await?
-                        .ok_or(nfsstat3::NFS3ERR_NOENT)?;
-                    let replaced_etag = self
-                        .object_head(&to)
-                        .await?
-                        .map(|head| head.e_tag().ok_or(nfsstat3::NFS3ERR_IO).map(str::to_string))
-                        .transpose()?;
-                    objects.push(RenameObject {
-                        from,
-                        to,
-                        source_etag: head.e_tag().ok_or(nfsstat3::NFS3ERR_IO)?.to_string(),
-                        size: head
-                            .content_length()
-                            .filter(|n| *n >= 0)
-                            .ok_or(nfsstat3::NFS3ERR_IO)? as u64,
-                        destination_etag: None,
-                        phase: "pending".into(),
-                        replaced_etag,
-                        source_version: head
-                            .version_id()
-                            .filter(|v| *v != "null" && !v.is_empty())
-                            .map(str::to_string),
-                    });
-                }
+                let objects: Vec<_> = stream::iter(pairs)
+                    .map(|(from, to)| self.rename_object(from, to))
+                    .buffered(RENAME_CONCURRENCY)
+                    .try_collect()
+                    .await?;
                 // Unsupported conditions are known before any object copy is
                 // dispatched. Reject them before fencing either staged key.
-                self.preflight_rename(&objects).await?;
+                for object in &objects {
+                    self.rename_copy(object).await?;
+                }
                 let value = RenameJournal {
                     from: from.to_string(),
                     to: to.to_string(),
@@ -2395,172 +2713,66 @@ impl S3NfsFs {
             .write()
             .map_err(|_| nfsstat3::NFS3ERR_IO)?
             .insert(path.clone(), (from.to_string(), to.to_string()));
-        // Reconcile copies that could have committed before their response or
-        // local journal update was lost, using a persisted per-operation token.
-        for object in &mut journal.objects {
-            if object.phase != "copying" {
-                continue;
-            }
-            match self.object_head(&object.to).await {
-                Ok(Some(head))
-                    if head.metadata().and_then(|m| m.get("r2-rename-operation"))
-                        == Some(&journal.token)
-                        && head.content_length() == Some(object.size as i64) =>
-                {
-                    object.destination_etag = head.e_tag().map(str::to_string);
-                    if object.destination_etag.is_none() {
-                        return Err(nfsstat3::NFS3ERR_IO);
+        let token = journal.token.clone();
+        let mut rename = RunningRename {
+            path: &path,
+            journal,
+            saved: Instant::now(),
+        };
+        let copies = rename.enter(&["pending", "copying"], "copying").await?;
+        let (mut rename, failures) = rename
+            .advance(
+                copies,
+                |_| true,
+                |object| {
+                    let token = &token;
+                    async move {
+                        let etag = self.copy_renamed(&object, token, resumed).await?;
+                        Ok(("copied", Some(etag)))
                     }
-                    let source = crate::db::move_sessions::SourceIdentity {
-                        size: object.size,
-                        etag: object.source_etag.clone(),
-                        version_id: object.source_version.clone(),
-                    };
-                    let destination = crate::db::move_sessions::SourceIdentity {
-                        size: object.size,
-                        etag: object
-                            .destination_etag
-                            .clone()
-                            .ok_or(nfsstat3::NFS3ERR_IO)?,
-                        version_id: head
-                            .version_id()
-                            .filter(|v| *v != "null")
-                            .map(str::to_string),
-                    };
-                    use crate::move_transfer::planner::{verify_object_content, ObjectRead};
-                    let paused = AtomicBool::new(false);
-                    verify_object_content(
-                        ObjectRead {
-                            client: &self.inner.client,
-                            bucket: &self.inner.bucket,
-                            key: &object.from,
-                            identity: &source,
-                            endpoint: self.storage_endpoint().to_string(),
-                            scope: self.storage_scope(&object.from),
-                        },
-                        ObjectRead {
-                            client: &self.inner.client,
-                            bucket: &self.inner.bucket,
-                            key: &object.to,
-                            identity: &destination,
-                            endpoint: self.storage_endpoint().to_string(),
-                            scope: self.storage_scope(&object.to),
-                        },
-                        &self.inner.aborted,
-                        &paused,
-                    )
-                    .await
-                    .map_err(|_| nfsstat3::NFS3ERR_IO)?;
-                    object.phase = "copied".into();
-                }
-                Ok(Some(head))
-                    if object.replaced_etag.is_some()
-                        && head.e_tag() == object.replaced_etag.as_deref() =>
-                {
-                    object.phase = "pending".into();
-                }
-                Ok(None) => {
-                    object.phase = "pending".into();
-                }
-                Err(error) => return Err(error),
-                _ => return Err(nfsstat3::NFS3ERR_IO),
-            }
-        }
-        stage::write_json_atomic(&path, &journal)
-            .await
-            .map_err(|_| nfsstat3::NFS3ERR_IO)?;
-        let pending: Vec<_> = journal
-            .objects
-            .iter()
-            .enumerate()
-            .filter(|(_, object)| object.phase == "pending")
-            .map(|(index, object)| (index, object.clone()))
-            .collect();
-        let journal = AsyncMutex::new(journal);
-        let results = stream::iter(pending.into_iter().map(|(index, object)| {
-            let journal = &journal;
-            let path = &path;
-            async move {
-                let token = {
-                    let mut state = journal.lock().await;
-                    state.objects[index].phase = "copying".into();
-                    stage::write_json_atomic(path, &*state)
-                        .await
-                        .map_err(|_| nfsstat3::NFS3ERR_IO)?;
-                    state.token.clone()
-                };
-                let result = self.copy_object(&object, &token).await;
-                if let Ok(etag) = &result {
-                    let mut state = journal.lock().await;
-                    state.objects[index].destination_etag = Some(etag.clone());
-                    state.objects[index].phase = "copied".into();
-                    stage::write_json_atomic(path, &*state)
-                        .await
-                        .map_err(|_| nfsstat3::NFS3ERR_IO)?;
-                }
-                // Identity is returned with the result even when completion
-                // order is reversed. No zip with the input list is possible.
-                Ok::<_, nfsstat3>((object.from, object.to, result))
-            }
-        }))
-        .buffer_unordered(RENAME_COPY_CONCURRENCY)
-        .collect::<Vec<_>>()
-        .await;
+                },
+            )
+            .await;
         self.invalidate_rename_dirs(from, to)?;
-        for result in results {
-            let (_, _, copy) = result?;
-            copy?;
-        }
-        let mut journal = journal.into_inner();
-        for index in 0..journal.objects.len() {
-            let object = journal.objects[index].clone();
-            if object.phase == "deleted" {
-                continue;
-            }
-            let dest = self
-                .object_head(&object.to)
-                .await?
-                .ok_or(nfsstat3::NFS3ERR_NOENT)?;
-            if dest.e_tag() != object.destination_etag.as_deref()
-                || dest.metadata().and_then(|m| m.get("r2-rename-operation"))
-                    != Some(&journal.token)
-            {
-                return Err(nfsstat3::NFS3ERR_IO);
-            }
-            journal.objects[index].phase = "deleting".into();
-            stage::write_json_atomic(&path, &journal)
-                .await
-                .map_err(|_| nfsstat3::NFS3ERR_IO)?;
-            // If DELETE committed before a lost reply, absence is convergence.
-            // If another writer replaced the source, If-Match prevents loss.
-            let head = self.head_object(&object.from).await?;
-            if head.is_some() {
-                if object.source_version.is_none()
-                    && !self
-                        .condition_supported(crate::providers::conditional::Condition::DeleteMatch)
-                        .await?
-                {
-                    return Err(nfsstat3::NFS3ERR_NOTSUPP);
+        if let Some(failure) = failures.first() {
+            if failures.iter().all(ChangeError::is_refusal) {
+                // An earlier attempt may have begun copies that this one did not
+                // get to.
+                let objects = rename.journal.objects.iter();
+                for object in objects.filter(|object| object.phase == "copying") {
+                    self.discard_copied_parts(object, &token).await;
                 }
-                self.inner
-                    .client
-                    .delete_object()
-                    .bucket(&self.inner.bucket)
-                    .key(&object.from)
-                    .if_match(&object.source_etag)
-                    .set_version_id(object.source_version.clone())
-                    .send()
-                    .await
-                    .map_err(|e| map_s3_error(&e))?;
+                self.forget_change(&path).await?;
+            } else {
+                rename.save().await?;
             }
-            journal.objects[index].phase = "deleted".into();
-            stage::write_json_atomic(&path, &journal)
-                .await
-                .map_err(|_| nfsstat3::NFS3ERR_IO)?;
+            return Err(failure.status());
         }
-        // Keep the finished journal until local inode/stage rekey is durable;
-        // the caller removes it only after that final step.
-        Ok(())
+
+        let checked = self.deletes_are_checked().await;
+        // A source may be gone from here on.
+        let sources = rename.enter(&["copied", "deleting"], "deleting").await?;
+        let (mut rename, failures) = rename
+            .advance(
+                sources,
+                |failure| !failure.is_refusal(),
+                |object| {
+                    let token = &token;
+                    async move {
+                        self.delete_renamed(&object, token, checked).await?;
+                        Ok(("deleted", None))
+                    }
+                },
+            )
+            .await;
+        rename.save().await?;
+        match failures.iter().find(|failure| !failure.is_refusal()) {
+            Some(failure) => Err(failure.status()),
+            None => Ok(Renamed {
+                left: failures.first().map(|failure| failure.status()),
+                objects: rename.journal.objects,
+            }),
+        }
     }
 
     /// Whether the directory holds nothing but its own folder marker.
@@ -3015,26 +3227,22 @@ impl S3NfsFs {
         result
     }
 
-    /// Unpublishes a stage and deletes its backing file, used when the object is
-    /// deleted, has moved, or was never primed successfully.
-    async fn discard_stage(&self, id: fileid3) {
-        // Locked outside the map so a stage that is mid-download does not stall
-        // every other file, then the map is taken to unpublish it. Taking the
-        // map while holding a stage is safe in this one direction: nothing ever
-        // *waits* on a stage lock while holding the map.
-        let Some(mut guard) = self.stage_guard(id).await else {
-            return;
-        };
-        self.unpublish(id, &mut guard).await;
+    /// Drops what the mount knows of a file that is gone. Its handles are stale.
+    async fn forget_inode(&self, id: fileid3) {
+        self.inner.read_cache.forget_file(id);
+        self.inner.read_identities.lock().await.remove(&id);
+        if let Ok(mut inodes) = self.inner.inodes.write() {
+            inodes.remove(id);
+        }
     }
 
-    /// `discard_stage` for a REMOVE or a truncating CREATE: the client may be
-    /// told the old content is gone only once that is durable, so a stage
-    /// whose removal cannot be recorded stays published and whole, and the
-    /// call fails.
+    /// Drops the stage of a file whose content is deleted or replaced. The
+    /// client may be told the old content is gone only once that is durable, so
+    /// a stage whose removal cannot be recorded stays published and whole, and
+    /// the call fails.
     ///
-    /// What else the failure leaves behind is the caller's: the intent
-    /// journal `apply_namespace_intent` keeps, or nothing at all for a
+    /// What else the failure leaves behind is the caller's: the journal that
+    /// `apply_namespace_intent` or a rename keeps, or nothing at all for a
     /// `remove` of a file the bucket lacks.
     async fn discard_stage_durably(&self, id: fileid3) -> Result<(), nfsstat3> {
         let Some(mut guard) = self.stage_guard(id).await else {
@@ -3714,14 +3922,29 @@ impl S3NfsFs {
 
     // ---- Flushing ----
 
-    /// Starts the background task that uploads staged writes for this mount.
+    /// Starts the background task that uploads staged writes for this mount, and
+    /// ends the changes of its bucket that were interrupted.
     pub fn spawn_flusher(&self, app: tauri::AppHandle, mount_id: String) -> JoinHandle<()> {
         let fs = self.clone();
         tokio::spawn(async move {
-            loop {
-                tokio::time::sleep(stage::FLUSH_SCAN_INTERVAL).await;
-                fs.flush_due(&app, &mount_id).await;
-            }
+            let flushing = async {
+                loop {
+                    tokio::time::sleep(stage::FLUSH_SCAN_INTERVAL).await;
+                    fs.flush_due(&app, &mount_id).await;
+                }
+            };
+            let settling = async {
+                loop {
+                    tokio::time::sleep(stage::SETTLE_INTERVAL).await;
+                    let fs = fs.clone();
+                    // Like an upload, this is not cut short when the mount closes.
+                    let settled = tokio::spawn(async move {
+                        fs.settle_interrupted_changes().await;
+                    });
+                    let _ = settled.await;
+                }
+            };
+            tokio::join!(flushing, settling);
         })
     }
 
@@ -3748,6 +3971,11 @@ impl S3NfsFs {
             }
             let key = guard.key.clone();
             drop(guard);
+            // A file with an unfinished change waits for its end.
+            let changing = tokio::fs::try_exists(self.namespace_journal_path(&key)).await;
+            if changing.unwrap_or(true) || self.ensure_rename_available(&key).is_err() {
+                continue;
+            }
             let fs = self.clone();
             let app = app.clone();
             let mount_id = mount_id.to_string();
@@ -3857,11 +4085,7 @@ impl S3NfsFs {
         } else {
             false
         };
-        if guard.state == FlushState::Paused
-            && (!reconcile_only
-                || guard.last_error.as_deref()
-                    == Some("Destination replacement pending; retained for recovery"))
-        {
+        if guard.state == FlushState::Paused && !reconcile_only {
             return Err(UploadFailure::local(
                 guard
                     .last_error
@@ -4013,22 +4237,32 @@ impl S3NfsFs {
     ///
     /// Without this the next flush would upload to the name the file was moved
     /// away from.
-    async fn rekey_stage(&self, id: fileid3, new_key: &str) -> Result<(), nfsstat3> {
+    async fn rekey_stage(
+        &self,
+        id: fileid3,
+        new_key: &str,
+        moved: &[RenameObject],
+    ) -> Result<(), nfsstat3> {
         let Some(mut guard) = self.stage_guard(id).await else {
             return Ok(());
         };
-        guard.key = new_key.to_string();
+        follow_rename(&mut guard, new_key.to_string(), moved);
         guard.persist().await.map_err(|_| nfsstat3::NFS3ERR_IO)
     }
 
     /// Re-keys every stage under a directory that has just been renamed.
-    async fn rekey_stages_under(&self, from_prefix: &str, to_prefix: &str) -> Result<(), nfsstat3> {
+    async fn rekey_stages_under(
+        &self,
+        from_prefix: &str,
+        to_prefix: &str,
+        moved: &[RenameObject],
+    ) -> Result<(), nfsstat3> {
         for id in self.stages_under(from_prefix).await {
             let Some(mut guard) = self.stage_guard(id).await else {
                 continue;
             };
             if let Some(new_key) = rewrite_key(&guard.key, from_prefix, to_prefix) {
-                guard.key = new_key;
+                follow_rename(&mut guard, new_key, moved);
                 guard.persist().await.map_err(|_| nfsstat3::NFS3ERR_IO)?;
             }
         }
@@ -4495,6 +4729,8 @@ impl NFSFileSystem for S3NfsFs {
             (create_action(existing.is_some(), truncating), existing)
         {
             let id = self.intern_child(&key, dirid, EntryKind::File, size, mtime)?;
+            // Neither the client nor, maybe, the cached listing knows it yet.
+            self.invalidate_dir(dirid);
             let inode = self.inode(id)?;
             return Ok((id, self.attr_of(id, &inode)));
         }
@@ -4527,15 +4763,10 @@ impl NFSFileSystem for S3NfsFs {
         let lifecycle = self.lifecycle(&key);
         let _access = lifecycle.access.write().await;
         self.ensure_writable()?;
-        self.ensure_key_settled(&key).await?;
         self.ensure_rename_available(&key)?;
 
         // The provider must honor conditional creation. Unsupported providers
         // return an error; silently weakening exclusivity risks overwrites.
-        if self.head_object(&key).await?.is_some() {
-            return Err(nfsstat3::NFS3ERR_EXIST);
-        }
-
         self.put_empty_object(&key, false).await?;
         let id = self.intern_child(&key, dirid, EntryKind::File, 0, now_secs())?;
         self.invalidate_dir(dirid);
@@ -4557,18 +4788,21 @@ impl NFSFileSystem for S3NfsFs {
         // all — without it there is no prefix to list.
         let (_fence, dir_key, key) = self.fence_new_child(dirid, &name, true).await?;
         let children = self.children_of(dirid, &dir_key).await?;
-        if children.iter().any(|child| child.name == name) {
+        let exists = children.iter().any(|child| child.name == name);
+        // Repeating an interrupted mkdir finishes it, listed or not.
+        if exists && !self.namespace_journal_path(&key).exists() {
             return Err(nfsstat3::NFS3ERR_EXIST);
         }
         let lifecycle = self.lifecycle(&key);
         let _access = lifecycle.access.write().await;
         self.ensure_writable()?;
-        self.ensure_key_settled(&key).await?;
         self.ensure_rename_available(&key)?;
-        self.put_empty_object(&key, false).await?;
+        let created = self.put_empty_object(&key, false).await;
+        // Also if the folder turns out to exist: the cached listing lacks it.
+        self.invalidate_dir(dirid);
+        created?;
 
         let id = self.intern_child(&key, dirid, EntryKind::Dir, DIR_SIZE, now_secs())?;
-        self.invalidate_dir(dirid);
 
         let inode = self.inode(id)?;
         Ok((id, self.attr_of(id, &inode)))
@@ -4582,11 +4816,13 @@ impl NFSFileSystem for S3NfsFs {
 
         // RMDIR and REMOVE both land here, so the entry's kind decides what
         // "delete" means.
-        let (_fence, id, target) = self.fence_existing_child(dirid, &name).await?;
+        let (_fence, id, target) = match self.fence_existing_child(dirid, &name).await {
+            Err(nfsstat3::NFS3ERR_NOENT) => return self.repeat_delete(dirid, &name).await,
+            found => found?,
+        };
         let lifecycle = self.lifecycle(&target.key);
         let _access = lifecycle.access.write().await;
         self.ensure_writable()?;
-        self.ensure_key_settled(&target.key).await?;
         self.ensure_rename_available(&target.key)?;
 
         match target.kind {
@@ -4601,7 +4837,6 @@ impl NFSFileSystem for S3NfsFs {
                 // its stage, which the flusher may still publish, and a retry
                 // discards it.
                 self.discard_stage_durably(id).await?;
-                self.inner.read_cache.forget_file(id);
             }
             EntryKind::Dir => {
                 let target_key = normalize_dir_key(&target.key);
@@ -4615,10 +4850,7 @@ impl NFSFileSystem for S3NfsFs {
             }
         }
 
-        self.inner.read_identities.lock().await.remove(&id);
-        if let Ok(mut inodes) = self.inner.inodes.write() {
-            inodes.remove(id);
-        }
+        self.forget_inode(id).await;
         self.invalidate_dir(dirid);
         Ok(())
     }
@@ -4652,9 +4884,9 @@ impl NFSFileSystem for S3NfsFs {
         let is_dir = source.kind == EntryKind::Dir;
         let target_key = child_key(&to_dir_key, &to_name, is_dir);
         let journal_path = self.rename_journal_path(&source.key, &target_key);
-        self.ensure_rename_not_blocked(&source.key, &target_key, &journal_path)?;
         self.ensure_key_settled(&source.key).await?;
         self.ensure_key_settled(&target_key).await?;
+        self.ensure_rename_not_blocked(&source.key, &target_key, &journal_path)?;
 
         // What is already at the destination decides whether this rename is
         // allowed at all. Checked after the same-name shortcut above, since
@@ -4681,66 +4913,27 @@ impl NFSFileSystem for S3NfsFs {
             RenameTarget::NotEmpty => return Err(nfsstat3::NFS3ERR_NOTEMPTY),
         }
 
-        let mut destination_before_pause = None;
-        if let Some((dest_id, dest_inode)) = &destination {
-            if dest_inode.kind == EntryKind::File {
-                if let Some(mut stage) = self.stage_guard(*dest_id).await {
-                    // Retain the displaced bytes for export until the rename
-                    // finishes, but never let them overwrite a copied target
-                    // after a partially successful rename returns an error.
-                    destination_before_pause =
-                        Some((*dest_id, stage.state, stage.last_error.clone()));
-                    stage.state = FlushState::Paused;
-                    stage.last_error =
-                        Some("Destination replacement pending; retained for recovery".into());
-                    stage.persist().await.map_err(|_| nfsstat3::NFS3ERR_IO)?;
-                }
-            }
-        }
-        let result = if is_dir {
+        let replaced = destination
+            .filter(|(_, inode)| inode.kind == EntryKind::File)
+            .map(|(id, _)| id);
+        // Changes of the replaced file that are not uploaded stay with it until
+        // the rename has ended. While its journal exists no upload starts at
+        // either name, and a file that was not replaced after all goes on.
+        let source_left = if is_dir {
             self.rename_dir(id, &source.key, &target_key, to_dirid)
-                .await
+                .await?
         } else {
-            self.rename_file(id, &source.key, &target_key, to_dirid)
-                .await
+            self.rename_file(id, &source.key, &target_key, to_dirid, replaced)
+                .await?
         };
-        if let Err(status) = result {
-            // No durable rename journal means no destination publication was
-            // dispatched. Its previously acknowledged stage remains usable.
-            if matches!(
-                tokio::fs::try_exists(self.rename_journal_path(&source.key, &target_key)).await,
-                Ok(false)
-            ) {
-                if let Some((id, state, error)) = destination_before_pause {
-                    if let Some(mut stage) = self.stage_guard(id).await {
-                        stage.state = state;
-                        stage.last_error = error;
-                        stage.persist().await.map_err(|_| nfsstat3::NFS3ERR_IO)?;
-                    }
-                }
-            }
-            return Err(status);
-        }
 
-        // A replaced file's cached chunks and staged content both belong to a
-        // file that no longer exists. Dropping the stage matters most: left
-        // alone, its debounced flusher would later upload the replaced file's
-        // old bytes over the freshly renamed object. The moved file keeps its
-        // own cache: its id and bytes did not change.
-        if let Some((dest_id, dest_inode)) = &destination {
-            if dest_inode.kind == EntryKind::File {
-                self.discard_stage(*dest_id).await;
-                self.inner.read_cache.forget_file(*dest_id);
-                self.inner.read_identities.lock().await.remove(dest_id);
-                if let Ok(mut inodes) = self.inner.inodes.write() {
-                    inodes.remove(*dest_id);
-                }
-            }
+        if let Some(replaced) = replaced {
+            self.forget_inode(replaced).await;
         }
 
         self.invalidate_dir(from_dirid);
         self.invalidate_dir(to_dirid);
-        Ok(())
+        source_left.map_or(Ok(()), Err)
     }
 
     async fn readdir(
@@ -4768,6 +4961,19 @@ impl NFSFileSystem for S3NfsFs {
 }
 
 impl S3NfsFs {
+    /// REMOVE of a name that is not listed. If an earlier REMOVE was carried out
+    /// without an answer, this is its repetition, and it succeeds. It sends no
+    /// request: what may be at the key by now is not the file the client knew.
+    async fn repeat_delete(&self, dirid: fileid3, name: &str) -> Result<(), nfsstat3> {
+        for is_dir in [false, true] {
+            let (_fence, _, key) = self.fence_new_child(dirid, name, is_dir).await?;
+            if self.delete_is_interrupted(&key).await? {
+                return self.settle_change(&key).await.map(drop);
+            }
+        }
+        Err(nfsstat3::NFS3ERR_NOENT)
+    }
+
     /// Exclusive fences on a rename's source and target, with both keys
     /// derived from the directories' keys as they stand once the fences are
     /// held: a rename of either directory, or of the source, that finished
@@ -4868,48 +5074,45 @@ impl S3NfsFs {
     /// Moves one object. The same copy-then-delete the app's own rename
     /// performs, issued on this mount's client so it completes inside the
     /// client's retransmission window with no session bookkeeping.
+    ///
+    /// Returns why the source is left, if it is.
     async fn rename_file(
         &self,
         id: fileid3,
         from_key: &str,
         to_key: &str,
         to_dirid: fileid3,
-    ) -> Result<(), nfsstat3> {
+        replaced: Option<fileid3>,
+    ) -> Result<Option<nfsstat3>, nfsstat3> {
         self.flush_stage_blocking(id).await?;
-        self.rename_objects(
-            from_key,
-            to_key,
-            vec![(from_key.to_string(), to_key.to_string())],
-        )
-        .await?;
-        self.rekey_stage(id, to_key).await?;
-        if let Ok(mut inodes) = self.inner.inodes.write() {
-            inodes.rekey(id, to_key, to_dirid);
+        let pair = (from_key.to_string(), to_key.to_string());
+        let renamed = self.rename_objects(from_key, to_key, vec![pair]).await?;
+        // Before the journal goes: a crash must not bring changes back that were
+        // meant for the replaced file.
+        if let Some(replaced) = replaced {
+            self.discard_stage_durably(replaced).await?;
         }
-        self.inner.read_identities.lock().await.remove(&id);
-        self.inner.read_cache.forget_file(id);
-        let journal_path = self.rename_journal_path(from_key, to_key);
-        tokio::fs::remove_file(&journal_path)
-            .await
-            .map_err(|_| nfsstat3::NFS3ERR_IO)?;
-        stage::sync_parent(&journal_path)
-            .await
-            .map_err(|_| nfsstat3::NFS3ERR_IO)?;
-        self.inner
-            .pending_renames
-            .write()
-            .map_err(|_| nfsstat3::NFS3ERR_IO)?
-            .remove(&journal_path);
-        Ok(())
+        if renamed.left.is_none() {
+            self.rekey_stage(id, to_key, &renamed.objects).await?;
+            if let Ok(mut inodes) = self.inner.inodes.write() {
+                inodes.rekey(id, to_key, to_dirid);
+            }
+            self.inner.read_identities.lock().await.remove(&id);
+            self.inner.read_cache.forget_file(id);
+        }
+        self.forget_change(&self.rename_journal_path(from_key, to_key))
+            .await?;
+        Ok(renamed.left)
     }
 
+    /// Like `rename_file`, for everything under a directory.
     async fn rename_dir(
         &self,
         id: fileid3,
         from_key: &str,
         to_key: &str,
         to_dirid: fileid3,
-    ) -> Result<(), nfsstat3> {
+    ) -> Result<Option<nfsstat3>, nfsstat3> {
         let from_prefix = normalize_dir_key(from_key);
         let to_prefix = normalize_dir_key(to_key);
         if to_prefix.starts_with(&from_prefix) {
@@ -4923,8 +5126,32 @@ impl S3NfsFs {
                 rewrite_key(&key, &from_prefix, &to_prefix).map(|new_key| (key, new_key))
             })
             .collect();
-        self.rename_objects(&from_prefix, &to_prefix, moves).await?;
-        self.rekey_stages_under(&from_prefix, &to_prefix).await?;
+        let journal_path = self.rename_journal_path(&from_prefix, &to_prefix);
+        let renamed = self.rename_objects(&from_prefix, &to_prefix, moves).await?;
+        if renamed.left.is_some() {
+            // The client hears of a failure and goes on with the folder at its
+            // old name. Only the files that are not there any more are gone.
+            let moved = renamed.objects.iter().filter(|o| o.phase == "deleted");
+            for object in moved.filter(|object| !object.from.ends_with('/')) {
+                let id = self
+                    .inner
+                    .inodes
+                    .read()
+                    .map_err(|_| nfsstat3::NFS3ERR_IO)?
+                    .by_key
+                    .get(&object.from)
+                    .copied();
+                if let Some(id) = id {
+                    self.discard_stage_durably(id).await?;
+                    self.forget_inode(id).await;
+                }
+            }
+            self.invalidate_rename_dirs(&from_prefix, &to_prefix)?;
+            self.forget_change(&journal_path).await?;
+            return Ok(renamed.left);
+        }
+        self.rekey_stages_under(&from_prefix, &to_prefix, &renamed.objects)
+            .await?;
         if let Ok(mut inodes) = self.inner.inodes.write() {
             inodes.rekey_prefix(&from_prefix, &to_prefix);
             inodes.rekey(id, &to_prefix, to_dirid);
@@ -4946,19 +5173,8 @@ impl S3NfsFs {
             self.inner.read_cache.forget_file(id);
         }
         drop(identities);
-        let journal_path = self.rename_journal_path(&from_prefix, &to_prefix);
-        tokio::fs::remove_file(&journal_path)
-            .await
-            .map_err(|_| nfsstat3::NFS3ERR_IO)?;
-        stage::sync_parent(&journal_path)
-            .await
-            .map_err(|_| nfsstat3::NFS3ERR_IO)?;
-        self.inner
-            .pending_renames
-            .write()
-            .map_err(|_| nfsstat3::NFS3ERR_IO)?
-            .remove(&journal_path);
-        Ok(())
+        self.forget_change(&journal_path).await?;
+        Ok(None)
     }
 }
 
@@ -5679,7 +5895,7 @@ mod tests {
             (path, handle)
         };
 
-        fs.discard_stage(id).await;
+        fs.discard_stage_durably(id).await.unwrap();
 
         assert!(handle.lock().await.evicted);
         assert!(!path.exists());

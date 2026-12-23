@@ -29,6 +29,8 @@ use super::{stage_commit, stage_wal};
 pub const FLUSH_DEBOUNCE: Duration = Duration::from_secs(2);
 /// How often the flusher looks for work.
 pub const FLUSH_SCAN_INTERVAL: Duration = Duration::from_secs(1);
+/// How often it looks whether an interrupted create or delete is over.
+pub const SETTLE_INTERVAL: Duration = Duration::from_secs(60);
 /// How long a failed upload is left alone before the scanner tries again.
 pub const FLUSH_RETRY_COOLDOWN: Duration = Duration::from_secs(15);
 /// Uploads in flight at once for one mount.
@@ -927,15 +929,9 @@ impl Stage {
             last_write: Instant::now(),
             flush_requested: true,
             reported_size: record.size,
-            // This path is an explicit user recovery request. Retry repaired
-            // credentials, but never release a pending rename target fence.
-            state: if record.error.as_deref()
-                == Some("Destination replacement pending; retained for recovery")
-            {
-                FlushState::Paused
-            } else {
-                FlushState::Idle
-            },
+            // This path is an explicit user recovery request: retry, credentials
+            // may have been repaired.
+            state: FlushState::Idle,
             evicted: false,
             last_error: record.error,
             snapshot: record.snapshot,
