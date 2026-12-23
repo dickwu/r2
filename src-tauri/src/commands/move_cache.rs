@@ -15,13 +15,15 @@ pub(crate) async fn update_cache_after_move(
     new_key: &str,
 ) -> Result<(), String> {
     if db::cache_scope::current_scope().is_none() {
-        // No scope was captured before this write (e.g. a Move finishing in
-        // the background): its rows cannot be attributed to this namespace.
+        // This write has no scope (e.g. a Move with another token than the
+        // cached one): its rows cannot be attributed to this namespace.
         db::file_cache::relist_unscoped_writes(bucket, account_id, &[old_key, new_key])
             .await
             .map_err(|e| e.to_string())?;
         app.emit_cache_event(
             "cache-updated",
+            bucket,
+            account_id,
             CacheUpdatedEvent {
                 action: "move".into(),
                 affected_paths: get_unique_parent_paths(&[
@@ -82,6 +84,8 @@ pub(crate) async fn update_cache_after_move(
         if !move_result.removed_paths.is_empty() {
             app.emit_cache_event(
                 "paths-removed",
+                bucket,
+                account_id,
                 PathsRemovedEvent {
                     removed_paths: move_result.removed_paths,
                 },
@@ -90,6 +94,8 @@ pub(crate) async fn update_cache_after_move(
         if !move_result.created_paths.is_empty() {
             app.emit_cache_event(
                 "paths-created",
+                bucket,
+                account_id,
                 PathsCreatedEvent {
                     created_paths: move_result.created_paths,
                 },
@@ -99,6 +105,8 @@ pub(crate) async fn update_cache_after_move(
 
     app.emit_cache_event(
         "cache-updated",
+        bucket,
+        account_id,
         CacheUpdatedEvent {
             action: "move".to_string(),
             affected_paths: get_unique_parent_paths(&[old_key.to_string(), new_key.to_string()]),
@@ -117,8 +125,8 @@ pub(crate) async fn update_cache_after_batch_move(
     operations: &[(String, String)],
 ) -> Result<(), String> {
     if db::cache_scope::current_scope().is_none() {
-        // No scope was captured before this write (e.g. a Move finishing in
-        // the background): its rows cannot be attributed to this namespace.
+        // This write has no scope (e.g. a Move with another token than the
+        // cached one): its rows cannot be attributed to this namespace.
         let keys: Vec<&str> = operations
             .iter()
             .flat_map(|(old_key, new_key)| [old_key.as_str(), new_key.as_str()])
@@ -128,6 +136,8 @@ pub(crate) async fn update_cache_after_batch_move(
             .map_err(|e| e.to_string())?;
         app.emit_cache_event(
             "cache-updated",
+            bucket,
+            account_id,
             CacheUpdatedEvent {
                 action: "move".into(),
                 affected_paths: get_unique_parent_paths(
@@ -203,6 +213,8 @@ pub(crate) async fn update_cache_after_batch_move(
         removed.sort();
         app.emit_cache_event(
             "paths-removed",
+            bucket,
+            account_id,
             PathsRemovedEvent {
                 removed_paths: removed,
             },
@@ -213,6 +225,8 @@ pub(crate) async fn update_cache_after_batch_move(
         created.sort();
         app.emit_cache_event(
             "paths-created",
+            bucket,
+            account_id,
             PathsCreatedEvent {
                 created_paths: created,
             },
@@ -221,6 +235,8 @@ pub(crate) async fn update_cache_after_batch_move(
     if !affected_keys.is_empty() {
         app.emit_cache_event(
             "cache-updated",
+            bucket,
+            account_id,
             CacheUpdatedEvent {
                 action: "move".to_string(),
                 affected_paths: get_unique_parent_paths(&affected_keys),

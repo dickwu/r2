@@ -41,8 +41,9 @@ for a sync.
 ## Changes made in the app
 
 Uploads, saves, deletes, renames and moves update the cached rows and `directory_tree` themselves
-(`update_cache_after_*` in `src-tauri/src/commands/{upload,delete,move}_cache.rs`). A background
-Move task only marks the touched folders for re-listing. None of these may restart a whole-bucket
+(`update_cache_after_*` in `src-tauri/src/commands/{upload,delete,move}_cache.rs`). A Move
+task does so too, unless the account's cache was filled with another of its tokens: then it only
+marks the touched folders for re-listing. None of these may restart a whole-bucket
 sync. A write during a sync is also journaled, so step 2 above cannot undo it.
 
 ## Events
@@ -54,6 +55,12 @@ sync. A write during a sync is also journaled, so step 2 above cannot undo it.
 | `background-sync-complete`  | Final totals and any skipped prefixes                         |
 | `background-sync-cancelled` | The run was stopped; the previous contents stay               |
 | `background-sync-error`     | The run failed; the previous contents stay                    |
+| `cache-updated`             | The app changed cached rows: the folders to show again        |
+| `paths-created`             | Folders that such a change added                              |
+| `paths-removed`             | Folders that such a change emptied; an open one is left       |
+
+The last three name their account and bucket. A transfer may go on after another bucket has been
+opened, so `currentPathStore` ignores the events of any bucket but the open one.
 
 ## Tables
 

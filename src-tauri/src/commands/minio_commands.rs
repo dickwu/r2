@@ -909,7 +909,7 @@ mod tests {
             start_sync(&cache_config, ACCOUNT, &[scanned(ACCOUNT, "keep.txt", 1)]).await;
         let events = RecordedCacheEvents::default();
 
-        // The Move pipeline reports its destination write with no cache scope.
+        // As a Move with another token than the cached one reports its write.
         update_cache_after_upload(&events, "journal", ACCOUNT, "moved/in.txt", 9, "now")
             .await
             .unwrap();

@@ -154,6 +154,14 @@ pub async fn capture_write_scope(
     None
 }
 
+/// The scope a finished Move reports into: the account's current one, if it was
+/// made with `config`, the connection the Move used. If not, the account is now
+/// browsed with another token, and `capture` would start its cache over.
+pub async fn existing_write_scope(config: &CacheConfig) -> Option<CacheScope> {
+    let conn = get_connection().ok()?.lock().await;
+    existing_on(&conn, config).await.ok().flatten()
+}
+
 /// Run `future` in `scope`, or with no scope when there is none.
 pub async fn in_optional_scope<F: Future>(scope: Option<CacheScope>, future: F) -> F::Output {
     match scope {
@@ -307,6 +315,14 @@ async fn saved_fingerprints_on(
         );
     }
     Ok(fingerprints)
+}
+
+async fn existing_on(conn: &Connection, config: &CacheConfig) -> DbResult<Option<CacheScope>> {
+    let Some(scope) = stored_scope_on(conn, &config.account_id).await? else {
+        return Ok(None);
+    };
+    let same = scope.provider == config.provider && scope.fingerprint == config.fingerprint()?;
+    Ok((same && validate_on(conn, &scope).await.is_ok()).then_some(scope))
 }
 
 async fn capture_on(conn: &Connection, config: &CacheConfig) -> DbResult<CacheScope> {
@@ -1453,9 +1469,8 @@ mod tests {
         drop(db);
         let _ = std::fs::remove_file(path);
     }
-    #[tokio::test]
-    async fn switching_tokens_rejects_old_and_unscoped_reads() {
-        let (_db, conn) = fixture().await;
+    /// An R2 account with two tokens, whose cache holds a listing made with the first.
+    async fn two_tokens(conn: &Connection) -> (CacheConfig, CacheConfig, CacheScope) {
         conn.execute("CREATE TABLE accounts(id TEXT PRIMARY KEY)", ())
             .await
             .unwrap();
@@ -1466,18 +1481,33 @@ mod tests {
             .await
             .unwrap();
         conn.execute("INSERT INTO tokens(account_id,api_token,access_key_id,secret_access_key,created_at,updated_at) VALUES ('account','','wide','wide-secret',0,0),('account','','narrow','narrow-secret',0,0)", ()).await.unwrap();
-        let mut wide = config("ignored.example");
-        wide.provider = "r2".into();
-        wide.access_key_id = "wide".into();
-        wide.secret_access_key = "wide-secret".into();
-        let scope_wide = capture_on(&conn, &wide).await.unwrap();
-        publish_on(&conn, scope_wide.clone(), "wide-only")
+        let wide = CacheConfig::r2("account", "wide", "wide-secret");
+        let narrow = CacheConfig::r2("account", "narrow", "narrow-secret");
+        let scope = capture_on(conn, &wide).await.unwrap();
+        publish_on(conn, scope.clone(), "wide-only").await.unwrap();
+        (wide, narrow, scope)
+    }
+    #[tokio::test]
+    async fn a_move_finds_its_scope_without_starting_the_cache_over() {
+        let (_db, conn) = fixture().await;
+        let (wide, narrow, scope) = two_tokens(&conn).await;
+        assert_eq!(existing_on(&conn, &narrow).await.unwrap(), None);
+        let unsaved = CacheConfig::r2("account", "wide", "old-secret");
+        assert_eq!(existing_on(&conn, &unsaved).await.unwrap(), None);
+        assert_eq!(
+            existing_on(&conn, &wide).await.unwrap(),
+            Some(scope.clone())
+        );
+        let listing = read_prefix_page_on(&conn, &scope, "bucket", "", None, 10)
             .await
             .unwrap();
+        assert_eq!(listing.page.files.len(), 1);
+    }
+    #[tokio::test]
+    async fn switching_tokens_rejects_old_and_unscoped_reads() {
+        let (_db, conn) = fixture().await;
+        let (_, narrow, scope_wide) = two_tokens(&conn).await;
         assert!(check_context_on(&conn, "account", false).await.is_err());
-        let mut narrow = wide;
-        narrow.access_key_id = "narrow".into();
-        narrow.secret_access_key = "narrow-secret".into();
         let scope_narrow = capture_on(&conn, &narrow).await.unwrap();
         assert!(
             read_prefix_page_on(&conn, &scope_wide, "bucket", "", None, 10)

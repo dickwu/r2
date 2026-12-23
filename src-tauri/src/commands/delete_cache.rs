@@ -8,7 +8,6 @@ use log::{error, info};
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 use std::time::Duration;
-use tauri::AppHandle;
 use tokio::sync::Mutex;
 use tokio::time::sleep;
 
@@ -41,13 +40,15 @@ pub(crate) async fn update_cache_after_delete(
     key: &str,
 ) -> Result<(), String> {
     if db::cache_scope::current_scope().is_none() {
-        // No scope was captured before this write (e.g. a Move finishing in
-        // the background): its rows cannot be attributed to this namespace.
+        // This write has no scope (e.g. a Move with another token than the
+        // cached one): its rows cannot be attributed to this namespace.
         db::file_cache::relist_unscoped_writes(bucket, account_id, &[key])
             .await
             .map_err(|e| e.to_string())?;
         app.emit_cache_event(
             "cache-updated",
+            bucket,
+            account_id,
             CacheUpdatedEvent {
                 action: "delete".into(),
                 affected_paths: get_unique_parent_paths(&[key.to_string()]),
@@ -92,11 +93,18 @@ pub(crate) async fn update_cache_after_delete(
     };
 
     if !removed_paths.is_empty() {
-        app.emit_cache_event("paths-removed", PathsRemovedEvent { removed_paths });
+        app.emit_cache_event(
+            "paths-removed",
+            bucket,
+            account_id,
+            PathsRemovedEvent { removed_paths },
+        );
     }
 
     app.emit_cache_event(
         "cache-updated",
+        bucket,
+        account_id,
         CacheUpdatedEvent {
             action: "delete".to_string(),
             affected_paths,
@@ -114,24 +122,26 @@ pub(crate) async fn update_cache_after_batch_delete(
     account_id: &str,
     deleted_keys: &[String],
 ) -> Result<(), String> {
+    if deleted_keys.is_empty() {
+        return Ok(());
+    }
+
     if db::cache_scope::current_scope().is_none() {
-        // No scope was captured before this write (e.g. a Move finishing in
-        // the background): its rows cannot be attributed to this namespace.
+        // This write has no scope (e.g. a Move with another token than the
+        // cached one): its rows cannot be attributed to this namespace.
         let keys: Vec<&str> = deleted_keys.iter().map(String::as_str).collect();
         db::file_cache::relist_unscoped_writes(bucket, account_id, &keys)
             .await
             .map_err(|e| e.to_string())?;
         app.emit_cache_event(
             "cache-updated",
+            bucket,
+            account_id,
             CacheUpdatedEvent {
                 action: "delete".into(),
                 affected_paths: get_unique_parent_paths(deleted_keys),
             },
         );
-        return Ok(());
-    }
-
-    if deleted_keys.is_empty() {
         return Ok(());
     }
 
@@ -180,6 +190,8 @@ pub(crate) async fn update_cache_after_batch_delete(
     if !all_removed_paths.is_empty() {
         app.emit_cache_event(
             "paths-removed",
+            bucket,
+            account_id,
             PathsRemovedEvent {
                 removed_paths: all_removed_paths,
             },
@@ -188,6 +200,8 @@ pub(crate) async fn update_cache_after_batch_delete(
 
     app.emit_cache_event(
         "cache-updated",
+        bucket,
+        account_id,
         CacheUpdatedEvent {
             action: "delete".to_string(),
             affected_paths,
@@ -198,8 +212,18 @@ pub(crate) async fn update_cache_after_batch_delete(
 }
 
 /// Queue cache updates for deletes to avoid duplicated directory calculations.
+/// A key written again before its delete has reached the cache keeps its row.
+pub(crate) async fn drop_pending_delete(bucket: &str, account_id: &str, key: &str) {
+    let mut state = delete_cache_queue().lock().await;
+    for ((pending_bucket, pending_account, _), keys) in &mut state.pending {
+        if pending_bucket == bucket && pending_account == account_id {
+            keys.remove(key);
+        }
+    }
+}
+
 pub(crate) async fn queue_cache_after_delete(
-    app: AppHandle,
+    app: impl CacheEventSink + Send + Sync + 'static,
     bucket: String,
     account_id: String,
     key: String,

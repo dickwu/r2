@@ -1,3 +1,4 @@
+use crate::db::cache_scope::CacheConfig;
 use crate::providers::{aws, minio};
 use crate::r2::R2Config;
 
@@ -63,6 +64,38 @@ impl MoveConfig {
         )
         .await
     }
+
+    /// This connection as the account's cache scope describes it.
+    pub(crate) fn cache_config(&self, account_id: &str) -> CacheConfig {
+        let compatible = |provider: &str, cfg: &minio::MinioConfig| CacheConfig {
+            provider: provider.into(),
+            account_id: account_id.into(),
+            access_key_id: cfg.access_key_id.clone(),
+            secret_access_key: cfg.secret_access_key.clone(),
+            region: None,
+            endpoint_scheme: Some(cfg.endpoint_scheme.clone()),
+            endpoint_host: Some(cfg.endpoint_host.clone()),
+            force_path_style: cfg.force_path_style,
+        };
+        match self {
+            Self::R2(cfg) => {
+                CacheConfig::r2(account_id, &cfg.access_key_id, &cfg.secret_access_key)
+            }
+            Self::Aws(cfg) => CacheConfig {
+                provider: "aws".into(),
+                account_id: account_id.into(),
+                access_key_id: cfg.access_key_id.clone(),
+                secret_access_key: cfg.secret_access_key.clone(),
+                region: Some(cfg.region.clone()),
+                endpoint_scheme: cfg.endpoint_scheme.clone(),
+                endpoint_host: cfg.endpoint_host.clone(),
+                force_path_style: cfg.force_path_style,
+            },
+            Self::Minio(cfg) => compatible("minio", cfg),
+            Self::Rustfs(cfg) => compatible("rustfs", cfg),
+        }
+    }
+
     pub(crate) fn bucket(&self) -> &str {
         match self {
             Self::R2(cfg) => &cfg.bucket,
@@ -132,6 +165,71 @@ pub(crate) fn physical_operation_endpoint(scheme: &str, host: &str, bucket: &str
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::db::cache_scope::{existing_write_scope, CacheScope};
+    use crate::db::{accounts, aws_accounts, minio_accounts, rustfs_accounts, tokens};
+
+    /// A mismatch would go unnoticed: a Move would only mark its folders for listing again.
+    #[tokio::test]
+    async fn a_move_finds_the_cache_of_its_account_for_every_provider() {
+        crate::db::init_test_db().await;
+        let (key, secret) = ("key", "secret");
+        let host = "move-config.test";
+        let aws =
+            aws_accounts::create_aws_account(None, key, secret, "eu-west-1", "https", None, false)
+                .await
+                .unwrap();
+        let minio = minio_accounts::create_minio_account(None, key, secret, "http", host, false)
+            .await
+            .unwrap();
+        let rustfs = rustfs_accounts::create_rustfs_account(None, key, secret, "http", host, true)
+            .await
+            .unwrap();
+        accounts::create_account("move-config-r2", None)
+            .await
+            .unwrap();
+        tokens::create_token("move-config-r2", None, "", key, secret)
+            .await
+            .unwrap();
+        let compatible = |force_path_style| minio::MinioConfig {
+            bucket: "bucket".into(),
+            access_key_id: key.into(),
+            secret_access_key: secret.into(),
+            endpoint_scheme: "http".into(),
+            endpoint_host: host.into(),
+            force_path_style,
+        };
+        for (config, account) in [
+            (
+                MoveConfig::Aws(aws::AwsConfig {
+                    bucket: "bucket".into(),
+                    access_key_id: key.into(),
+                    secret_access_key: secret.into(),
+                    region: "eu-west-1".into(),
+                    endpoint_scheme: Some("https".into()),
+                    endpoint_host: None,
+                    force_path_style: false,
+                }),
+                aws.id.as_str(),
+            ),
+            (MoveConfig::Minio(compatible(false)), minio.id.as_str()),
+            (MoveConfig::Rustfs(compatible(true)), rustfs.id.as_str()),
+            (
+                MoveConfig::R2(R2Config {
+                    account_id: "move-config-r2".into(),
+                    bucket: "bucket".into(),
+                    access_key_id: key.into(),
+                    secret_access_key: secret.into(),
+                }),
+                "move-config-r2",
+            ),
+        ] {
+            let connection = config.cache_config(account);
+            assert_eq!(existing_write_scope(&connection).await, None);
+            // Refuses a connection that is not the saved account's.
+            let scope = CacheScope::capture(&connection).await.unwrap();
+            assert_eq!(existing_write_scope(&connection).await, Some(scope));
+        }
+    }
 
     fn minio(endpoint_host: &str, bucket: &str) -> MoveConfig {
         MoveConfig::Minio(minio::MinioConfig {

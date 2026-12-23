@@ -1,17 +1,18 @@
-import { listen, UnlistenFn } from '@tauri-apps/api/event';
+import { listen } from '@tauri-apps/api/event';
 import { create } from 'zustand';
+import { useAccountStore } from '@/app/stores/accountStore';
+import { useFolderSizeStore } from '@/app/stores/folderSizeStore';
 
-interface CacheUpdatedEvent {
-  action: 'delete' | 'move' | 'update';
-  affected_paths: string[];
-}
-
-interface PathsRemovedEvent {
-  removed_paths: string[];
-}
-
-interface PathsCreatedEvent {
-  created_paths: string[];
+/** What the backend changed in its cache of one bucket. */
+export interface CacheEvent {
+  account_id: string;
+  bucket: string;
+  /** In `cache-updated`. */
+  affected_paths?: string[];
+  /** In `paths-removed`. */
+  removed_paths?: string[];
+  /** In `paths-created`. */
+  created_paths?: string[];
 }
 
 interface CurrentPathStore {
@@ -45,45 +46,29 @@ export const useCurrentPathStore = create<CurrentPathStore>((set, get) => ({
   reset: () => set({ currentPath: '' }),
 }));
 
-let unlistenCacheUpdated: UnlistenFn | undefined;
-let unlistenPathsRemoved: UnlistenFn | undefined;
-let unlistenPathsCreated: UnlistenFn | undefined;
+export function receiveCacheEvent(event: CacheEvent) {
+  // Uploads and moves go on after another bucket has been opened, and two buckets
+  // can have a folder of the same name.
+  const open = useAccountStore.getState().currentConfig;
+  if (open?.account_id !== event.account_id || open.bucket !== event.bucket) return;
 
-async function ensureEventListeners() {
-  if (unlistenCacheUpdated && unlistenPathsRemoved && unlistenPathsCreated) return;
-
-  if (!unlistenCacheUpdated) {
-    unlistenCacheUpdated = await listen<CacheUpdatedEvent>('cache-updated', (event) => {
-      const { affected_paths } = event.payload;
-      useCurrentPathStore.setState({ cacheUpdatedPaths: [...affected_paths] });
-    });
+  if (event.affected_paths) {
+    useCurrentPathStore.setState({ cacheUpdatedPaths: [...event.affected_paths] });
+    useFolderSizeStore.getState().refreshMetadata(event.affected_paths);
   }
-
-  if (!unlistenPathsRemoved) {
-    unlistenPathsRemoved = await listen<PathsRemovedEvent>('paths-removed', (event) => {
-      const { removed_paths } = event.payload;
-      useCurrentPathStore.setState({ removedPaths: [...removed_paths] });
-
-      const { currentPath, setCurrentPath } = useCurrentPathStore.getState();
-      if (removed_paths.includes(currentPath)) {
-        const removedSet = new Set(removed_paths);
-        let nextPath = currentPath;
-        while (nextPath && removedSet.has(nextPath)) {
-          nextPath = getParentPath(nextPath);
-        }
-        setCurrentPath(nextPath);
-      }
-    });
-  }
-
-  if (!unlistenPathsCreated) {
-    unlistenPathsCreated = await listen<PathsCreatedEvent>('paths-created', (event) => {
-      const { created_paths } = event.payload;
-      useCurrentPathStore.setState({ createdPaths: [...created_paths] });
-    });
+  if (event.created_paths) useCurrentPathStore.setState({ createdPaths: [...event.created_paths] });
+  if (event.removed_paths) {
+    useCurrentPathStore.setState({ removedPaths: [...event.removed_paths] });
+    useFolderSizeStore.getState().forgetMetadata(event.removed_paths);
+    const removed = new Set(event.removed_paths);
+    const { currentPath, setCurrentPath } = useCurrentPathStore.getState();
+    let nextPath = currentPath;
+    while (nextPath && removed.has(nextPath)) nextPath = getParentPath(nextPath);
+    if (nextPath !== currentPath) setCurrentPath(nextPath);
   }
 }
 
 if (typeof window !== 'undefined') {
-  void ensureEventListeners();
+  for (const name of ['cache-updated', 'paths-removed', 'paths-created'])
+    void listen<CacheEvent>(name, (event) => receiveCacheEvent(event.payload));
 }

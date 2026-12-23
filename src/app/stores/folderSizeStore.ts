@@ -32,9 +32,25 @@ interface FolderSizeStore {
   // New: Load metadata from directory tree
   loadMetadata: (folderKey: string) => Promise<void>;
   loadMetadataList: (folderKeys: string[]) => Promise<void>;
+  // Read again those of these folders that are loaded: the app has changed their files
+  refreshMetadata: (folderKeys: string[]) => void;
+  // These folders are gone
+  forgetMetadata: (folderKeys: string[]) => void;
 
   clearSizes: () => void;
 }
+
+const LOADING: FolderMetadata = {
+  size: 'loading',
+  fileCount: null,
+  totalFileCount: null,
+  lastModified: null,
+};
+
+// Files can change many in a row, and each update sorts the whole file list again.
+const REFRESH_DELAY_MS = 250;
+const changedFolders = new Set<string>();
+let refreshTimer: ReturnType<typeof setTimeout> | undefined;
 
 export function isProvisionalZeroNode(path: string, node: DirectoryNode): boolean {
   return path !== '' && node.totalSize === 0 && node.totalFileCount === 0;
@@ -166,8 +182,7 @@ export const useFolderSizeStore = create<FolderSizeStore>((set, get) => ({
   },
 
   loadMetadataList: async (folderKeys) => {
-    const generation = get().generation;
-    const { metadata, setMetadataBatch, loadMetadata } = get();
+    const { metadata, setMetadataBatch } = get();
 
     // One IPC for the whole folder view instead of one per subfolder; a
     // single store update also means one re-sort of the file list rather
@@ -178,56 +193,77 @@ export const useFolderSizeStore = create<FolderSizeStore>((set, get) => ({
     });
     if (toLoad.length === 0) return;
 
-    setMetadataBatch(
-      toLoad.map((key) => [
-        key,
-        { size: 'loading' as const, fileCount: null, totalFileCount: null, lastModified: null },
-      ])
-    );
+    setMetadataBatch(toLoad.map((key) => [key, LOADING]));
 
-    try {
-      const nodes = await getDirectoryNodes(toLoad);
-      if (get().generation !== generation) return;
-      const resolved: [string, FolderMetadata][] = [];
-      const missing: string[] = [];
+    await readMetadata(toLoad);
+  },
 
-      toLoad.forEach((key, i) => {
-        const node = nodes[i];
-        if (node && !isProvisionalZeroNode(key, node)) {
-          resolved.push([
-            key,
-            {
-              size: node.totalSize,
-              fileCount: node.fileCount,
-              totalFileCount: node.totalFileCount,
-              lastModified: node.lastModified,
-            },
-          ]);
-        } else {
-          missing.push(key);
-        }
-      });
+  refreshMetadata: (folderKeys) => {
+    folderKeys.forEach((key) => changedFolders.add(key));
+    refreshTimer ??= setTimeout(() => {
+      refreshTimer = undefined;
+      const loaded = Array.from(changedFolders).filter((key) => get().metadata[key]);
+      changedFolders.clear();
+      void readMetadata(loaded);
+    }, REFRESH_DELAY_MS);
+  },
 
-      setMetadataBatch(resolved);
-
-      // Folders the tree doesn't cover yet fall back to the per-folder scan
-      // path (rare: only before background indexing has run).
-      for (const key of missing) {
-        loadMetadata(key);
+  forgetMetadata: (folderKeys) => {
+    set((state) => {
+      const metadata = { ...state.metadata };
+      const sizes = { ...state.sizes };
+      for (const key of folderKeys) {
+        delete metadata[key];
+        delete sizes[key];
       }
-    } catch (err) {
-      if (get().generation !== generation) return;
-      console.error('Failed to batch-load folder metadata:', err);
-      setMetadataBatch(
-        toLoad.map((key) => [
-          key,
-          { size: 'error' as const, fileCount: null, totalFileCount: null, lastModified: null },
-        ])
-      );
-    }
+      return { metadata, sizes };
+    });
   },
 
   clearSizes: () => {
     set((state) => ({ sizes: {}, metadata: {}, generation: state.generation + 1 }));
   },
 }));
+
+async function readMetadata(folderKeys: string[]) {
+  if (folderKeys.length === 0) return;
+  const { generation, setMetadataBatch, loadMetadata } = useFolderSizeStore.getState();
+  const isCleared = () => useFolderSizeStore.getState().generation !== generation;
+
+  try {
+    const nodes = await getDirectoryNodes(folderKeys);
+    if (isCleared()) return;
+    const missing: string[] = [];
+    setMetadataBatch(
+      folderKeys.map((key, i) => {
+        const node = nodes[i];
+        if (!node || isProvisionalZeroNode(key, node)) {
+          missing.push(key);
+          return [key, LOADING];
+        }
+        return [
+          key,
+          {
+            size: node.totalSize,
+            fileCount: node.fileCount,
+            totalFileCount: node.totalFileCount,
+            lastModified: node.lastModified,
+          },
+        ];
+      })
+    );
+
+    // Folders the tree doesn't cover yet fall back to the per-folder scan
+    // path (rare: only before background indexing has run).
+    for (const key of missing) {
+      loadMetadata(key);
+    }
+  } catch (err) {
+    if (isCleared()) return;
+    console.error('Failed to batch-load folder metadata:', err);
+    // A folder that is only read again keeps the numbers it has.
+    const { metadata } = useFolderSizeStore.getState();
+    const unknown = folderKeys.filter((key) => typeof metadata[key]?.size !== 'number');
+    setMetadataBatch(unknown.map((key) => [key, { ...LOADING, size: 'error' }]));
+  }
+}

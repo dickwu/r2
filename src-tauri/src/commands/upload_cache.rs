@@ -1,4 +1,5 @@
 use crate::commands::cache_events::{get_unique_parent_paths, CacheUpdatedEvent};
+use crate::commands::delete_cache::drop_pending_delete;
 use crate::db;
 use serde::Serialize;
 use tauri::{AppHandle, Emitter};
@@ -6,11 +7,36 @@ use tauri::{AppHandle, Emitter};
 /// Where a cache update reports the folders it changed. The app forwards the
 /// events to the webview; tests record them.
 pub(crate) trait CacheEventSink {
-    fn emit_cache_event<S: Serialize + Clone>(&self, event: &str, payload: S);
+    fn emit_bucket_event<S: Serialize + Clone>(&self, event: &str, payload: BucketEvent<S>);
+
+    fn emit_cache_event<S: Serialize + Clone>(
+        &self,
+        event: &str,
+        bucket: &str,
+        account_id: &str,
+        change: S,
+    ) {
+        let payload = BucketEvent {
+            account_id,
+            bucket,
+            change,
+        };
+        self.emit_bucket_event(event, payload);
+    }
+}
+
+/// Uploads and Moves go on after the user has opened another bucket, so every
+/// cache event names the one it is about.
+#[derive(Clone, Serialize)]
+pub(crate) struct BucketEvent<'a, S> {
+    account_id: &'a str,
+    bucket: &'a str,
+    #[serde(flatten)]
+    change: S,
 }
 
 impl CacheEventSink for AppHandle {
-    fn emit_cache_event<S: Serialize + Clone>(&self, event: &str, payload: S) {
+    fn emit_bucket_event<S: Serialize + Clone>(&self, event: &str, payload: BucketEvent<S>) {
         let _ = self.emit(event, payload);
     }
 }
@@ -36,7 +62,7 @@ pub(crate) struct RecordedCacheEvents(pub std::sync::Mutex<Vec<(String, serde_js
 
 #[cfg(test)]
 impl CacheEventSink for RecordedCacheEvents {
-    fn emit_cache_event<S: Serialize + Clone>(&self, event: &str, payload: S) {
+    fn emit_bucket_event<S: Serialize + Clone>(&self, event: &str, payload: BucketEvent<S>) {
         let payload = serde_json::to_value(payload).unwrap();
         self.0.lock().unwrap().push((event.to_string(), payload));
     }
@@ -50,14 +76,17 @@ pub(crate) async fn update_cache_after_upload(
     new_size: i64,
     last_modified: &str,
 ) -> Result<(), String> {
+    drop_pending_delete(bucket, account_id, key).await;
     if db::cache_scope::current_scope().is_none() {
-        // No scope was captured before this write (e.g. a Move finishing in
-        // the background): its rows cannot be attributed to this namespace.
+        // This write has no scope (e.g. a Move with another token than the
+        // cached one): its rows cannot be attributed to this namespace.
         db::file_cache::relist_unscoped_writes(bucket, account_id, &[key])
             .await
             .map_err(|e| e.to_string())?;
         app.emit_cache_event(
             "cache-updated",
+            bucket,
+            account_id,
             CacheUpdatedEvent {
                 action: "update".into(),
                 affected_paths: get_unique_parent_paths(&[key.to_string()]),
@@ -98,6 +127,8 @@ pub(crate) async fn update_cache_after_upload(
 
     app.emit_cache_event(
         "cache-updated",
+        bucket,
+        account_id,
         CacheUpdatedEvent {
             action: "update".to_string(),
             affected_paths: get_unique_parent_paths(&[key.to_string()]),

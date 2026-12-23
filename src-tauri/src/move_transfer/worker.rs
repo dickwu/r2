@@ -719,15 +719,7 @@ pub(crate) async fn spawn_move_task(
                     speed: 0.0,
                 },
             );
-            run_cache_operations(
-                app.clone(),
-                session.id.clone(),
-                session.dest_bucket.clone(),
-                session.dest_account_id.clone(),
-                session.dest_key.clone(),
-                upload_result.uploaded_size,
-            )
-            .await;
+            run_cache_operations(&app, &session, &dest_config, upload_result.uploaded_size).await;
             let finished = if upload_result.delete_original {
                 run_delete_original(
                     &app,

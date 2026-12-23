@@ -145,3 +145,63 @@ describe('folder metadata generation fence', () => {
     }
   });
 });
+
+describe('folders whose files the app has changed', () => {
+  test('are read again, once for many changes, and keep their numbers until then', async () => {
+    const { spyOn } = await import('bun:test');
+    const cache = await import('@/app/lib/r2cache');
+    const { useFolderSizeStore } = await import('./folderSizeStore');
+    const { clearSizes, setMetadata, refreshMetadata } = useFolderSizeStore.getState();
+    const shown = (key: string) => useFolderSizeStore.getState().metadata[key];
+    const requests: string[][] = [];
+    const reader = spyOn(cache, 'getDirectoryNodes').mockImplementation(async (keys) => {
+      requests.push(keys);
+      return keys.map(() => node({ totalSize: 1000, fileCount: 1, totalFileCount: 1 }));
+    });
+    try {
+      clearSizes();
+      const before = { size: 300_000, fileCount: 2, totalFileCount: 2, lastModified: null };
+      setMetadata('trip/', before);
+      setMetadata('docs/', before);
+      refreshMetadata(['', 'trip/', 'never-shown/']);
+      refreshMetadata(['', 'trip/']);
+      expect(shown('trip/')).toEqual(before);
+
+      await new Promise((resolve) => setTimeout(resolve, 350));
+      expect(requests).toEqual([['trip/']]);
+      expect(shown('trip/')).toMatchObject({ size: 1000, totalFileCount: 1 });
+      expect(shown('docs/')).toEqual(before);
+    } finally {
+      reader.mockRestore();
+      clearSizes();
+    }
+  });
+
+  test('keep their numbers when they cannot be read again', async () => {
+    const { spyOn } = await import('bun:test');
+    const cache = await import('@/app/lib/r2cache');
+    const { useFolderSizeStore } = await import('./folderSizeStore');
+    const { clearSizes, setMetadata, refreshMetadata, loadMetadataList } =
+      useFolderSizeStore.getState();
+    const log = spyOn(console, 'error').mockImplementation(() => {});
+    const reader = spyOn(cache, 'getDirectoryNodes').mockImplementation(async () => {
+      throw new Error('database is locked');
+    });
+    try {
+      clearSizes();
+      const before = { size: 300_000, fileCount: 2, totalFileCount: 2, lastModified: null };
+      setMetadata('trip/', before);
+      refreshMetadata(['trip/']);
+      await loadMetadataList(['trip/', 'never-shown/']);
+      await new Promise((resolve) => setTimeout(resolve, 350));
+
+      const { metadata } = useFolderSizeStore.getState();
+      expect(metadata['trip/']).toEqual(before);
+      expect(metadata['never-shown/']?.size).toBe('error');
+    } finally {
+      reader.mockRestore();
+      log.mockRestore();
+      clearSizes();
+    }
+  });
+});
