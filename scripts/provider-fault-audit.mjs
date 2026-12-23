@@ -172,7 +172,9 @@ async function startProvider(config, root, credentials) {
   child.stdout.on('data', capture);
   child.stderr.on('data', capture);
   const health =
-    config.providerKind === 'rustfs' ? `${endpoint}/health/ready` : `${endpoint}/minio/health/live`;
+    config.providerKind === 'rustfs'
+      ? `${endpoint}/health/ready`
+      : `${endpoint}/minio/health/cluster`;
   for (let count = 0; count < 300; count++) {
     assert(
       child.exitCode === null && child.signalCode === null,

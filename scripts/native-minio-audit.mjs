@@ -14,6 +14,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import {
   S3Client,
   CreateBucketCommand,
+  DeleteObjectCommand,
   PutObjectCommand,
   GetObjectCommand,
   HeadObjectCommand,
@@ -238,7 +239,8 @@ try {
       if (process.exitCode !== null) throw new Error(`MinIO ${role} exited`);
       try {
         if (
-          (await fetch(endpoint + '/minio/health/live', { signal: AbortSignal.timeout(1000) })).ok
+          (await fetch(endpoint + '/minio/health/cluster', { signal: AbortSignal.timeout(1000) }))
+            .ok
         ) {
           ready = true;
           break;
@@ -266,6 +268,16 @@ try {
   }
   assert(port, 'Isolated connector not ready');
   assert.equal((await cli('state')).app.identifier, appId);
+  // The connector answers before the window that runs the calls is open.
+  for (let count = 0; ; count++) {
+    try {
+      await ipc('list_minio_accounts', {});
+      break;
+    } catch (error) {
+      if (count === 150) throw error;
+      await delay(200);
+    }
+  }
   for (const backend of backends) {
     const input = {
       name: `Real MinIO audit ${backend.role}`,
@@ -285,6 +297,15 @@ try {
     };
   }
   const [source, destination] = backends;
+  // This MinIO revision deletes whatever If-Match says, like R2. Moves and the
+  // mount must still delete there, after another look at the object.
+  const probe = `${auditPrefix}conditional-delete`;
+  await source.client.send(new PutObjectCommand({ Bucket: 'photos', Key: probe, Body: 'x' }));
+  await source.client.send(
+    new DeleteObjectCommand({ Bucket: 'photos', Key: probe, IfMatch: '"another-object"' })
+  );
+  assert(await missing(source.client, probe), 'this MinIO revision checks conditional deletes');
+  evidence.conditional_delete = 'ignored';
   for (const size of [12, 128 * 1024 * 1024]) {
     const versioned = size > 12;
     if (versioned) {
@@ -316,19 +337,10 @@ try {
       operations: [{ source_key: key, dest_key: destKey, overwrite: false }],
       deleteOriginal: true,
     });
-    const task = await waitTask(
-      source.config,
-      key,
-      destKey,
-      versioned ? 'success' : 'needs_action'
-    );
+    const task = await waitTask(source.config, key, destKey, 'success');
     const elapsed = performance.now() - start;
     assert.equal(digest(await bytes(destination.client, destKey)), expected);
-    assert.equal(await missing(source.client, key), versioned);
-    if (!versioned) {
-      assert.equal(digest(await bytes(source.client, key)), expected);
-      assert.match(task.error, /conditional deletion has not been verified/);
-    }
+    assert(await missing(source.client, key));
     assert.equal(
       Buffer.from(await bytes(destination.client, key)).toString(),
       'wrong-source-on-destination'
@@ -339,7 +351,7 @@ try {
       elapsed_ms: elapsed,
       verified_sha256: expected,
       source_versioning: versioned,
-      source_removed: versioned,
+      source_removed: true,
       destination_same_named_source_preserved: true,
     });
   }
@@ -363,26 +375,42 @@ try {
   mountId = mounted.mount_id;
   assert(mountId, 'Mount command returned no mount identity');
   mountDetached = false;
-  await mkdir(join(mountPath, dirname(auditPrefix)), { recursive: true });
+  await mkdir(join(mountPath, auditPrefix), { recursive: true });
   const original = `${auditPrefix}原始 +%?#.txt`;
   const renamed = `${auditPrefix}改名 +%?#.txt`;
+  const removed = `${auditPrefix}删除 +%?#.txt`;
   const content = Buffer.from('durable real MinIO NFS content');
-  await writeFile(join(mountPath, original), content);
-  assert.deepEqual(await readFile(join(mountPath, original)), content);
-  // This MinIO revision ignores conditional DELETE. Unsupported namespace
-  // mutations must fail before freezing the original staged data.
-  await assert.rejects(rename(join(mountPath, original), join(mountPath, renamed)));
-  assert.deepEqual(await readFile(join(mountPath, original)), content);
-  await assert.rejects(unlink(join(mountPath, original)));
-  assert(await missing(source.client, renamed));
+  for (const name of [original, removed]) {
+    await writeFile(join(mountPath, name), content);
+    assert.deepEqual(await readFile(join(mountPath, name)), content);
+    // Its content has to be in the bucket, or there would be nothing to delete.
+    const uploaded = async () =>
+      !(await missing(source.client, name)) &&
+      digest(await bytes(source.client, name)) === digest(content);
+    for (let count = 0; !(await uploaded()); count++) {
+      assert(count < 300, 'Mounted file was not uploaded within 60 seconds');
+      await delay(200);
+    }
+  }
+  await rename(join(mountPath, original), join(mountPath, renamed));
+  assert.deepEqual(await readFile(join(mountPath, renamed)), content);
+  // How most programs save a file: write another one, then rename it over the old.
+  const saved = Buffer.from('saved by renaming over the old content');
+  await writeFile(join(mountPath, `${renamed}.tmp`), saved);
+  await rename(join(mountPath, `${renamed}.tmp`), join(mountPath, renamed));
+  assert.deepEqual(await readFile(join(mountPath, renamed)), saved);
+  await unlink(join(mountPath, removed));
   await ipc('unmount_bucket', { mountId });
   mountDetached = true;
   mountId = undefined;
-  assert.equal(digest(await bytes(source.client, original)), digest(content));
+  assert(await missing(source.client, original));
+  assert(await missing(source.client, removed));
+  assert(await missing(source.client, `${renamed}.tmp`));
+  assert.equal(digest(await bytes(source.client, renamed)), digest(saved));
   evidence.nfs = {
     os: globalThis.process.platform,
     write_read_unmount: 'passed',
-    rename_delete: 'safely rejected: conditional deletion unsupported by this MinIO revision',
+    rename_delete: 'completed',
     remote_content_verified: true,
   };
   evidence.source_fingerprint_after = productionSourceFingerprint(repo);
