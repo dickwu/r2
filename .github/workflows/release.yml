@@ -107,35 +107,16 @@ jobs:
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
           echo "/opt/homebrew/bin" >> "$GITHUB_PATH"
 
-      - name: Use a temporary keychain for this job
+      - name: Use ad-hoc signing without touching the user keychain search list
         if: matrix.self_hosted
         run: |
           set -euo pipefail
-          STATE="$HOME/actions-runner-r2/cache/keychain-restore.txt"
-          mkdir -p "$(dirname "$STATE")"
-          # If a previous job died mid-run, put the user keychain search list back first.
-          if [ -f "$STATE" ]; then
-            restore=()
-            while IFS= read -r p; do
-              [ -n "$p" ] && restore+=("$p")
-            done < "$STATE"
-            if [ "${#restore[@]}" -gt 0 ]; then
-              security list-keychains -d user -s "${restore[@]}"
-            fi
-            rm -f "$STATE"
-          fi
-          security list-keychains -d user | sed 's/^[[:space:]]*"//;s/"$//' > "$STATE"
-          KC="$RUNNER_TEMP/r2-ci-signing.keychain-db"
-          PASS=$(openssl rand -hex 32)
-          security create-keychain -p "$PASS" "$KC"
-          security set-keychain-settings -lut 21600 "$KC"
-          security unlock-keychain -p "$PASS" "$KC"
-          security list-keychains -d user -s "$KC"
+          # Never replace the user keychain search list: doing so hid
+          # login.keychain-db from every other app on this Mac for the whole job.
           # Do not use identities from the login keychain (this machine has a
           # Developer ID for a different org). Match hosted-runner behavior: ad-hoc.
+          # codesign with identity "-" signs ad-hoc and looks up no keychain.
           echo "APPLE_SIGNING_IDENTITY=-" >> "$GITHUB_ENV"
-          echo "R2_CI_KEYCHAIN=$KC" >> "$GITHUB_ENV"
-          echo "R2_CI_KEYCHAIN_STATE=$STATE" >> "$GITHUB_ENV"
 
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
@@ -205,11 +186,13 @@ jobs:
           updaterJsonKeepUniversal: true
           args: ${{ matrix.args }}
 
-      - name: Restore login keychain search list
+      - name: Clean up legacy CI keychain state
         if: ${{ always() && matrix.self_hosted }}
         run: |
           set -euo pipefail
-          STATE="${R2_CI_KEYCHAIN_STATE:-$HOME/actions-runner-r2/cache/keychain-restore.txt}"
+          # This job no longer changes the user keychain search list. Only if an
+          # older job died mid-run and left its saved list behind, put it back.
+          STATE="$HOME/actions-runner-r2/cache/keychain-restore.txt"
           if [ -f "$STATE" ]; then
             restore=()
             while IFS= read -r p; do
@@ -220,11 +203,7 @@ jobs:
             fi
             rm -f "$STATE"
           fi
-          if [ -n "${R2_CI_KEYCHAIN:-}" ] && [ -f "${R2_CI_KEYCHAIN}" ]; then
-            security delete-keychain "$R2_CI_KEYCHAIN" || true
-          fi
           rm -f "$RUNNER_TEMP"/r2-ci-signing.keychain-db || true
-
       - name: Clean self-hosted build artifacts
         if: ${{ always() && matrix.self_hosted }}
         continue-on-error: true
