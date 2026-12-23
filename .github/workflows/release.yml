@@ -13,6 +13,7 @@ concurrency:
 jobs:
   create-release:
     runs-on: ubuntu-22.04
+    timeout-minutes: 10
     permissions:
       contents: write
     outputs:
@@ -92,6 +93,9 @@ jobs:
             runs-on: ubuntu-22.04
 
     runs-on: ${{ matrix.runs-on }}
+    # A hung job would otherwise block the platforms after it for 6 hours. The
+    # slowest good one took 36 minutes; time spent waiting for a runner does not count.
+    timeout-minutes: 65
     steps:
       - uses: actions/checkout@v5
 
