@@ -468,7 +468,8 @@
     "cachedChecking": "Mostrando el contenido en caché; buscando cambios",
     "retry": "Reintentar",
     "folderLoadFailed": "No se pudo cargar esta carpeta",
-    "searching": "Buscando en el bucket…"
+    "searching": "Buscando en el bucket…",
+    "searchDuringSync": "Sincronización en curso. Los resultados pueden estar incompletos hasta que termine."
   },
   "accountEdit": {
     "providerDesc": {
@@ -895,7 +896,7 @@
     "root": "/ (raíz)",
     "change": "Cambiar…",
     "folderPh": "Introduce la carpeta de destino (opcional)",
-    "streamHint": "Las transferencias entre proveedores se transmiten sin archivos temporales (4 partes en paralelo)",
+    "streamHint": "Se copia en el servidor cuando es posible; si no, se transmite a través de la app (4 partes en paralelo)",
     "selectFolder": "Seleccionar carpeta de destino"
   },
   "syncBanner": {

@@ -437,7 +437,8 @@
     "cachedChecking": "Showing cached folder contents; checking for changes",
     "retry": "Retry",
     "folderLoadFailed": "Could not load this folder",
-    "searching": "Searching bucket…"
+    "searching": "Searching bucket…",
+    "searchDuringSync": "Sync in progress. Results may be incomplete until it finishes."
   },
   "accountEdit": {
     "providerDesc": {
@@ -844,7 +845,7 @@
     "root": "/ (root)",
     "change": "Change…",
     "folderPh": "Enter destination folder (optional)",
-    "streamHint": "Cross-provider transfers stream without temp files (4 parallel parts)",
+    "streamHint": "Copied on the server where possible, otherwise streamed through the app (4 parallel parts)",
     "selectFolder": "Select target folder"
   },
   "syncBanner": {

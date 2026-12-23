@@ -406,7 +406,8 @@
     "cachedChecking": "正在显示缓存的文件夹内容；正在检查更改",
     "retry": "重试",
     "folderLoadFailed": "无法加载此文件夹",
-    "searching": "正在搜索存储桶…"
+    "searching": "正在搜索存储桶…",
+    "searchDuringSync": "正在同步，完成前搜索结果可能不完整。"
   },
   "accountEdit": {
     "providerDesc": {
@@ -793,7 +794,7 @@
     "root": "/（根目录）",
     "change": "更改…",
     "folderPh": "输入目标文件夹（可选）",
-    "streamHint": "跨服务商传输以流式进行，不使用临时文件（4 个并行分片）",
+    "streamHint": "优先在服务器上直接复制，否则经应用流式传输（4 个并行分片）",
     "selectFolder": "选择目标文件夹"
   },
   "syncBanner": {

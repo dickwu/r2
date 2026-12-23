@@ -251,7 +251,7 @@ export default function Home() {
     closeMoveModal();
   }, [selectionScope, clearSelection, closePreview, closeDeleteModal, closeMoveModal]);
 
-  const backgroundSync = useSyncStore((state) => state.backgroundSync);
+  const isSyncRunning = useSyncStore((state) => state.backgroundSync.isRunning);
 
   // Zustand store for folder metadata
   const metadata = useFolderSizeStore((state) => state.metadata);
@@ -1124,8 +1124,8 @@ export default function Home() {
                 whenever any sync pipeline is running. Self-hides when idle. */}
             <SyncBanner />
 
-            {/* Partial-data search indicator during background sync */}
-            {searchQuery.trim() && backgroundSync.isRunning && (
+            {/* A search reads the cached rows, which a running sync replaces only at its end */}
+            {searchQuery.trim() && isSyncRunning && (
               <div
                 style={{
                   padding: '4px 12px',
@@ -1136,11 +1136,7 @@ export default function Home() {
                   margin: '0 16px 4px',
                 }}
               >
-                Searching {backgroundSync.objectsFetched.toLocaleString()}
-                {backgroundSync.estimatedTotal
-                  ? ` of ~${backgroundSync.estimatedTotal.toLocaleString()}`
-                  : ''}{' '}
-                objects (sync in progress)
+                {t('page.searchDuringSync')}
               </div>
             )}
 

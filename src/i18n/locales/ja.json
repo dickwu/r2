@@ -406,7 +406,8 @@
     "cachedChecking": "キャッシュされた内容を表示中。変更を確認しています",
     "retry": "再試行",
     "folderLoadFailed": "このフォルダを読み込めませんでした",
-    "searching": "バケットを検索中…"
+    "searching": "バケットを検索中…",
+    "searchDuringSync": "同期中です。完了するまで検索結果が不完全な場合があります。"
   },
   "accountEdit": {
     "providerDesc": {
@@ -793,7 +794,7 @@
     "root": "/（ルート）",
     "change": "変更…",
     "folderPh": "移動先フォルダを入力（任意）",
-    "streamHint": "プロバイダ間の転送は一時ファイルなしでストリーミングされます（4 パート並列）",
+    "streamHint": "可能な場合はサーバー上でコピーし、それ以外はアプリ経由でストリーミングします（4 パート並列）",
     "selectFolder": "移動先フォルダを選択"
   },
   "syncBanner": {
