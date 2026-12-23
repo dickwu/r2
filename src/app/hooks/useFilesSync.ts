@@ -7,11 +7,12 @@ import {
   hasSigningCredentials,
   type StorageConfig,
 } from '@/app/lib/r2cache';
+import { useCacheInvalidator } from '@/app/hooks/useCacheInvalidator';
 import { useStorageNamespace } from '@/app/hooks/useStorageNamespace';
 import { useFolderSizeStore } from '@/app/stores/folderSizeStore';
 import { useSyncStore } from '@/app/stores/syncStore';
 import { logSession } from '@/app/lib/diagnostics/sessionLog';
-import { matchesSyncRun, type SyncScope } from '@/app/utils/syncScope';
+import { bucketCacheQueries, matchesSyncRun, type SyncScope } from '@/app/utils/syncScope';
 
 interface BackgroundSyncProgressEvent extends SyncScope {
   objects_fetched: number;
@@ -40,6 +41,7 @@ const describeError = (error: unknown) => (error instanceof Error ? error.messag
 
 export function useFilesSync(config: StorageConfig | null) {
   const queryClient = useQueryClient();
+  const invalidator = useCacheInvalidator();
   const namespace = useStorageNamespace(config);
   const sessionRef = useRef<SyncSession | null>(null);
   const bucketSyncTimes = useSyncStore((state) => state.bucketSyncTimes);
@@ -127,8 +129,9 @@ export function useFilesSync(config: StorageConfig | null) {
             'warn',
             `Sync finished with ${skipped.length} skipped folder(s): ${skipped.join(', ')}`
           );
-        }
-        if (skipped.length === 0) {
+          // Without a complete listing there is no new sync time, but the cache did change.
+          invalidator.add(bucketCacheQueries(event.provider, event.account_id, event.bucket));
+        } else {
           useSyncStore
             .getState()
             .setLastSyncTime(
@@ -165,7 +168,16 @@ export function useFilesSync(config: StorageConfig | null) {
       unlisteners.forEach((unlisten) => unlisten());
       if (session.run) void cancelBackgroundSync(session.run.run_id).catch(() => {});
     };
-  }, [bucket, config, namespace, queryClient, sessionIdentity, startRun, storeAccountId]);
+  }, [
+    bucket,
+    config,
+    invalidator,
+    namespace,
+    queryClient,
+    sessionIdentity,
+    startRun,
+    storeAccountId,
+  ]);
 
   const refresh = useCallback(async () => {
     const session = sessionRef.current;

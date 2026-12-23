@@ -11,6 +11,7 @@ interface BucketStatsProps {
   provider?: string;
   accountId?: string;
   bucket?: string;
+  lastSyncTime: number | null;
 }
 
 /**
@@ -22,18 +23,19 @@ interface BucketStatsProps {
  * directory-tree root lookup (or one SQL aggregate before the first full
  * sync), never a full-cache scan from the UI.
  */
-export default function BucketStats({ hasConfig, provider, accountId, bucket }: BucketStatsProps) {
+export default function BucketStats({
+  hasConfig,
+  provider,
+  accountId,
+  bucket,
+  lastSyncTime,
+}: BucketStatsProps) {
   const { t } = useTranslation();
   const backgroundSync = useSyncStore((state) => state.backgroundSync);
-  const bucketSyncTimes = useSyncStore((state) => state.bucketSyncTimes);
-
-  // Per-bucket sync time — bumps after lazy loads, full syncs and file ops,
-  // so the summary refetches whenever the cache may have changed.
-  const lastSyncTime =
-    accountId && bucket ? (bucketSyncTimes[`${provider}:${accountId}:${bucket}`] ?? null) : null;
 
   // Key params are cache keys only — the backend resolves the active bucket
-  // from app_state, like get_folder_contents and friends.
+  // from app_state. A finished sync changes `lastSyncTime`; for the app's own
+  // writes, useR2Files invalidates this query (`bucketCacheQueries`).
   const { data: summary } = useQuery({
     queryKey: ['bucket-summary', provider, accountId, bucket, lastSyncTime],
     queryFn: getBucketSummary,
@@ -44,6 +46,8 @@ export default function BucketStats({ hasConfig, provider, accountId, bucket }: 
 
   const view = computeBucketStatsView({
     isSyncRunning: backgroundSync.isRunning,
+    completedAt: backgroundSync.completedAt,
+    lastSyncTime,
     objectsFetched: backgroundSync.objectsFetched,
     bytesFetched: backgroundSync.bytesFetched,
     summary,

@@ -8,12 +8,13 @@ import {
   streamFolderPrefix,
   type StorageConfig,
 } from '@/app/lib/r2cache';
+import { useCacheInvalidator } from '@/app/hooks/useCacheInvalidator';
 import { useStorageNamespace } from '@/app/hooks/useStorageNamespace';
 import { useSyncStore } from '@/app/stores/syncStore';
 import { useCurrentPathStore } from '@/app/stores/currentPathStore';
 import { useMoveStore, type MoveStatusChangedEvent } from '@/app/stores/moveStore';
 import { loadFolderItems, type FolderSnapshot } from '@/app/utils/folderItems';
-import { affectedMoveFolders, createFolderInvalidator, parentPrefix } from '@/app/utils/syncScope';
+import { affectedMoveQueries, changedCacheQueries } from '@/app/utils/syncScope';
 
 export type { FileItem } from '@/app/utils/folderItems';
 
@@ -91,26 +92,12 @@ export function useR2Files(config: StorageConfig | null, prefix: string = '') {
   const cacheUpdatedPaths = useCurrentPathStore((state) => state.cacheUpdatedPaths);
   const removedPaths = useCurrentPathStore((state) => state.removedPaths);
   const createdPaths = useCurrentPathStore((state) => state.createdPaths);
-  const invalidator = useMemo(
-    () =>
-      createFolderInvalidator((key) => {
-        void queryClient.invalidateQueries({ queryKey: key });
-      }),
-    [queryClient]
-  );
-
-  useEffect(() => () => invalidator.dispose(), [invalidator]);
+  const invalidator = useCacheInvalidator();
 
   useEffect(() => {
     if (provider === undefined || accountId === undefined || bucket === undefined) return;
-    const prefixes = new Set([
-      ...cacheUpdatedPaths,
-      ...removedPaths.map(parentPrefix),
-      ...createdPaths.map(parentPrefix),
-    ]);
-    invalidator.add(
-      Array.from(prefixes, (path) => ['folder-contents', provider, accountId, bucket, path])
-    );
+    const changes = { cacheUpdatedPaths, removedPaths, createdPaths };
+    invalidator.add(changedCacheQueries(provider, accountId, bucket, changes));
   }, [provider, accountId, bucket, cacheUpdatedPaths, removedPaths, createdPaths, invalidator]);
 
   useEffect(() => {
@@ -129,7 +116,7 @@ export function useR2Files(config: StorageConfig | null, prefix: string = '') {
         payload.dest_key
       ) {
         invalidator.add(
-          affectedMoveFolders({
+          affectedMoveQueries({
             sourceProvider: payload.source_provider,
             sourceAccountId: payload.source_account_id,
             sourceBucket: payload.source_bucket,
@@ -145,7 +132,7 @@ export function useR2Files(config: StorageConfig | null, prefix: string = '') {
         const task = useMoveStore
           .getState()
           .tasks.find((candidate) => candidate.id === payload.task_id);
-        if (task) invalidator.add(affectedMoveFolders(task));
+        if (task) invalidator.add(affectedMoveQueries(task));
       }
     })
       .then((remove) => {

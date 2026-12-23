@@ -26,7 +26,8 @@ import EmptyState from '@/app/components/EmptyState';
 import { useAccountStore, ProviderAccount, Token } from '@/app/stores/accountStore';
 import { useR2Files, FileItem } from '@/app/hooks/useR2Files';
 import { useFilesSync } from '@/app/hooks/useFilesSync';
-import { deleteObject, searchFiles, listAllObjectsUnderPrefix } from '@/app/lib/r2cache';
+import { useBucketSearch } from '@/app/hooks/useBucketSearch';
+import { deleteObject, listAllObjectsUnderPrefix } from '@/app/lib/r2cache';
 import { useFolderSizeStore } from '@/app/stores/folderSizeStore';
 import { useCurrentPathStore } from '@/app/stores/currentPathStore';
 import { useSyncStore } from '@/app/stores/syncStore';
@@ -112,7 +113,6 @@ export default function Home() {
   const [nameSort, setNameSort] = useState<SortOrder>(null);
   const [sizeSort, setSizeSort] = useState<SortOrder>(null);
   const [modifiedSort, setModifiedSort] = useState<SortOrder>(null);
-  const [searchResults, setSearchResults] = useState<FileItem[]>([]);
   const mainContentRef = useRef<HTMLDivElement | null>(null);
   const searchInputRef = useRef<InputRef | null>(null);
   const [isDragOver, setIsDragOver] = useState(false);
@@ -151,8 +151,6 @@ export default function Home() {
   const addDownloadTasks = useDownloadStore((state) => state.addTasks);
   const loadDownloadsFromDatabase = useDownloadStore((state) => state.loadFromDatabase);
 
-  const [searchTotalCount, setSearchTotalCount] = useState(0);
-  const [isSearching, setIsSearching] = useState(false);
   const { message } = App.useApp();
   const { t } = useTranslation();
   const sidebarStyle = useThemeStore((s) => s.sidebarStyle);
@@ -265,62 +263,12 @@ export default function Home() {
     clearSizes();
   }, [currentConfig?.bucket, currentConfig?.account_id, currentConfig?.provider, clearSizes]);
 
-  // Debounced bucket-wide search
-  // lastSyncTime is included so search refreshes after file operations (delete/move/rename)
-  const canSearch = Boolean(searchQuery.trim() && isSynced);
-  const searchEpoch = `${searchQuery}:${isSynced}:${lastSyncTime}:${config?.provider}:${config?.accountId}:${config?.bucket}`;
-  const [seenSearchEpoch, setSeenSearchEpoch] = useState(searchEpoch);
-  if (searchEpoch !== seenSearchEpoch) {
-    setSeenSearchEpoch(searchEpoch);
-    setSearchResults([]);
-    setSearchTotalCount(0);
-    setIsSearching(canSearch);
-  }
-
-  useEffect(() => {
-    if (!canSearch) return;
-
-    let cancelled = false;
-    const timer = setTimeout(async () => {
-      try {
-        const result = await searchFiles(searchQuery);
-        if (cancelled) return;
-        // Convert StoredFile to FileItem
-        const fileItems: FileItem[] = result.files.map((file) => {
-          const parts = file.key.split('/');
-          return {
-            key: file.key,
-            name: parts[parts.length - 1],
-            size: file.size,
-            lastModified: file.lastModified,
-            isFolder: false,
-          };
-        });
-        setSearchResults(fileItems);
-        setSearchTotalCount(result.totalCount);
-      } catch (e) {
-        if (cancelled) return;
-        console.error('Search error:', e);
-        setSearchResults([]);
-        setSearchTotalCount(0);
-      } finally {
-        if (!cancelled) setIsSearching(false);
-      }
-    }, 300); // 300ms debounce
-
-    return () => {
-      cancelled = true;
-      clearTimeout(timer);
-    };
-  }, [
-    canSearch,
+  const { searchResults, searchTotalCount, isSearching } = useBucketSearch(
+    config,
     searchQuery,
     isSynced,
-    lastSyncTime,
-    config?.provider,
-    config?.accountId,
-    config?.bucket,
-  ]);
+    lastSyncTime
+  );
 
   // Filter and sort items - use search results when searching
   const filteredItems = useMemo(() => {
@@ -1323,6 +1271,8 @@ export default function Home() {
               searchTotalCount={searchTotalCount}
               hasConfig={!!config}
               isLoadingFiles={isLoading || isSyncing}
+              isSyncing={isSyncing}
+              lastSyncTime={lastSyncTime}
               storageConfig={config}
               selectedCount={selectedKeys.size}
             />

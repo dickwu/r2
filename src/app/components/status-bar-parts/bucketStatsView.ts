@@ -16,14 +16,20 @@ export interface BucketStatsView {
  *   after the full fetch + index completes.
  * - Once idle, show the cached summary; `~` marks partial (lazy-browsed)
  *   data that doesn't cover the whole bucket yet.
+ * - A sync that has just finished without skipping a folder counted the whole
+ *   bucket: show its totals until the summary is loaded, or the text would blink.
  */
 export function computeBucketStatsView(args: {
   isSyncRunning: boolean;
+  completedAt?: number | null;
+  /** Set right after `completedAt`, but only by a sync that listed every folder. */
+  lastSyncTime?: number | null;
   objectsFetched: number;
   bytesFetched: number;
   summary: BucketSummary | null | undefined;
 }): BucketStatsView | null {
-  const { isSyncRunning, objectsFetched, bytesFetched, summary } = args;
+  const { isSyncRunning, objectsFetched, bytesFetched } = args;
+  const { completedAt = null, lastSyncTime = null } = args;
 
   if (isSyncRunning) {
     if (objectsFetched <= 0) return null;
@@ -37,6 +43,10 @@ export function computeBucketStatsView(args: {
     };
   }
 
+  const countedAll = completedAt !== null && lastSyncTime !== null && lastSyncTime >= completedAt;
+  const summary =
+    args.summary ??
+    (countedAll ? { totalFiles: objectsFetched, totalSize: bytesFetched, isComplete: true } : null);
   if (!summary) return null;
 
   // Nothing cached and no finished sync — hide rather than claim "0 files".

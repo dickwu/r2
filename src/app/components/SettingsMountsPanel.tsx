@@ -15,6 +15,7 @@ import {
   type MountRecovery,
 } from '@/app/stores/mountStore';
 import { useAccountStore } from '@/app/stores/accountStore';
+import { useClock } from '@/app/hooks/useClock';
 import { formatBytes } from '@/app/utils/formatBytes';
 import {
   detectOs,
@@ -23,18 +24,6 @@ import {
   relativeMountTime,
   revealActionLabel,
 } from '@/app/utils/mount';
-
-/** Relative times go stale while the panel sits open; re-read the clock. */
-const CLOCK_TICK_MS = 30_000;
-
-function useClock(): number {
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    const id = setInterval(() => setNow(Date.now()), CLOCK_TICK_MS);
-    return () => clearInterval(id);
-  }, []);
-  return now;
-}
 
 /* ── One live mount ──────────────────────────────────────────────── */
 function MountRow({

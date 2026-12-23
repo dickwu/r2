@@ -97,8 +97,7 @@
     "movesNeedAttention_other": "{{count}} movimientos requieren atención",
     "transfersActive_one": "{{count}} transferencia activa",
     "transfersActive_many": "{{count}} transferencias activas",
-    "transfersActive_other": "{{count}} transferencias activas",
-    "syncProgress": "Progreso de sincronización"
+    "transfersActive_other": "{{count}} transferencias activas"
   },
   "folderPicker": {
     "title": "Seleccionar carpeta",
@@ -900,7 +899,6 @@
     "selectFolder": "Seleccionar carpeta de destino"
   },
   "syncBanner": {
-    "openDetails": "Abrir los detalles de sincronización",
     "synced": "Sincronizado",
     "objectsUpToDate": "{{n}} objetos al día",
     "bucketUpToDate": "Bucket al día",
@@ -1041,32 +1039,6 @@
     "filesSelected_other": "{{count}} archivos seleccionados",
     "parallel": "En paralelo",
     "parallelAria": "Archivos subidos en paralelo"
-  },
-  "sync": {
-    "overlay": {
-      "idle": {
-        "title": "Preparando...",
-        "description": "Preparando la sincronización de tu bucket"
-      },
-      "fetching": {
-        "title": "Obteniendo archivos",
-        "description": "Descargando la lista de archivos de R2..."
-      },
-      "storing": {
-        "title": "Almacenando en caché",
-        "description": "Guardando archivos en la base de datos local..."
-      },
-      "indexing": {
-        "title": "Creando índice",
-        "description": "Creando la estructura de carpetas..."
-      },
-      "complete": {
-        "title": "¡Listo!",
-        "description": "Tus archivos están listos para explorar"
-      },
-      "filesFound": "archivos encontrados",
-      "filesCached": "archivos en caché"
-    }
   },
   "files": {
     "menu": {

@@ -73,8 +73,7 @@
     "results_other": "{{formatted}} 件の結果",
     "selected": "{{count}} 件選択中",
     "movesNeedAttention_other": "{{count}} 件の移動に対応が必要です",
-    "transfersActive_other": "{{count}} 件の転送が進行中",
-    "syncProgress": "同期の進行状況"
+    "transfersActive_other": "{{count}} 件の転送が進行中"
   },
   "folderPicker": {
     "title": "フォルダを選択",
@@ -798,7 +797,6 @@
     "selectFolder": "移動先フォルダを選択"
   },
   "syncBanner": {
-    "openDetails": "同期の詳細を開く",
     "synced": "同期済み",
     "objectsUpToDate": "{{n}} 個のオブジェクトが最新",
     "bucketUpToDate": "バケットは最新です",
@@ -937,32 +935,6 @@
     "filesSelected_other": "{{count}} 個のファイルを選択中",
     "parallel": "並列",
     "parallelAria": "並列アップロード数"
-  },
-  "sync": {
-    "overlay": {
-      "idle": {
-        "title": "準備中...",
-        "description": "バケットの同期を準備しています"
-      },
-      "fetching": {
-        "title": "ファイルを取得中",
-        "description": "R2 からファイル一覧をダウンロード中..."
-      },
-      "storing": {
-        "title": "データをキャッシュ中",
-        "description": "ローカルデータベースに保存中..."
-      },
-      "indexing": {
-        "title": "インデックスを作成中",
-        "description": "フォルダ構造を作成中..."
-      },
-      "complete": {
-        "title": "準備完了！",
-        "description": "ファイルを閲覧できます"
-      },
-      "filesFound": "個のファイルを検出",
-      "filesCached": "個のファイルをキャッシュ済み"
-    }
   },
   "files": {
     "menu": {

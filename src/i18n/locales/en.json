@@ -85,8 +85,7 @@
     "movesNeedAttention_one": "{{count}} move needs attention",
     "movesNeedAttention_other": "{{count}} moves need attention",
     "transfersActive_one": "{{count}} transfer active",
-    "transfersActive_other": "{{count}} transfers active",
-    "syncProgress": "Sync Progress"
+    "transfersActive_other": "{{count}} transfers active"
   },
   "folderPicker": {
     "title": "Select Folder",
@@ -849,7 +848,6 @@
     "selectFolder": "Select target folder"
   },
   "syncBanner": {
-    "openDetails": "Open full sync details",
     "synced": "Synced",
     "objectsUpToDate": "{{n}} objects up to date",
     "bucketUpToDate": "Bucket up to date",
@@ -989,32 +987,6 @@
     "filesSelected_other": "{{count}} file(s) selected",
     "parallel": "Parallel",
     "parallelAria": "Files uploaded in parallel"
-  },
-  "sync": {
-    "overlay": {
-      "idle": {
-        "title": "Preparing...",
-        "description": "Getting ready to sync your bucket"
-      },
-      "fetching": {
-        "title": "Fetching Files",
-        "description": "Downloading file list from R2..."
-      },
-      "storing": {
-        "title": "Caching Data",
-        "description": "Storing files in local database..."
-      },
-      "indexing": {
-        "title": "Building Index",
-        "description": "Creating folder structure..."
-      },
-      "complete": {
-        "title": "Ready!",
-        "description": "Your files are ready to browse"
-      },
-      "filesFound": "files found",
-      "filesCached": "files cached"
-    }
   },
   "files": {
     "menu": {

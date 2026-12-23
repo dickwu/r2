@@ -47,6 +47,19 @@ describe('computeBucketStatsView', () => {
     ).toBeNull();
   });
 
+  test('a finished sync keeps its totals on screen until the summary is loaded', () => {
+    const counted = { isSyncRunning: false, objectsFetched: 1234, bytesFetched: 5 * 1024 * 1024 };
+    const loaded = computeBucketStatsView({ ...counted, summary: summary() });
+    const waiting = (completedAt: number | null, lastSyncTime: number | null) =>
+      computeBucketStatsView({ ...counted, completedAt, lastSyncTime, summary: undefined });
+    expect(loaded).not.toBeNull();
+    expect(waiting(2_000, 2_001)).toEqual(loaded);
+    // A failed run, and runs that had to skip folders, did not count everything.
+    expect(waiting(null, 1_000)).toBeNull();
+    expect(waiting(2_000, 1_000)).toBeNull();
+    expect(waiting(2_000, null)).toBeNull();
+  });
+
   test('shows exact totals from a complete summary', () => {
     const view = computeBucketStatsView({
       isSyncRunning: false,

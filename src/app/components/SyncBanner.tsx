@@ -1,7 +1,6 @@
 'use client';
 
 import { t as i18nT } from '@/i18n';
-import { useTranslation } from 'react-i18next';
 import { useEffect, useMemo, useState } from 'react';
 import { useRenderNow } from '@/app/hooks/useRenderNow';
 import {
@@ -20,11 +19,6 @@ const COMPLETION_LINGER_MS = 2500;
 
 // Rolling window for files/sec calculation on legacy counters.
 const RATE_WINDOW_MS = 2500;
-
-interface SyncBannerProps {
-  /** Optional click handler to expand into the full SyncOverlay modal. */
-  onShowDetails?: () => void;
-}
 
 /**
  * Rolling rate (units/sec) of a monotonically-increasing counter, sampled
@@ -59,8 +53,7 @@ function useRollingRate(counter: number, windowMs = RATE_WINDOW_MS): number {
  * state. Reports throughput (files/sec) in the detail line so the user
  * sees real progress even when the total is unknown.
  */
-export default function SyncBanner({ onShowDetails }: SyncBannerProps) {
-  const { t } = useTranslation();
+export default function SyncBanner() {
   // Legacy phase-based sync (blocking full sync from older code paths).
   const isSyncing = useSyncStore((s) => s.isSyncing);
   const phase = useSyncStore((s) => s.phase);
@@ -160,17 +153,6 @@ export default function SyncBanner({ onShowDetails }: SyncBannerProps) {
         {view.detail && <span className="sync-banner-detail">{view.detail}</span>}
       </span>
       {view.action}
-
-      {onShowDetails && (
-        <button
-          type="button"
-          className="sync-banner-link"
-          onClick={onShowDetails}
-          title={t('syncBanner.openDetails')}
-        >
-          {t('common.details')}
-        </button>
-      )}
     </output>
   );
 }

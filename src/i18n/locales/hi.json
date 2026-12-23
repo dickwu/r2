@@ -85,8 +85,7 @@
     "movesNeedAttention_one": "{{count}} मूव पर ध्यान देना ज़रूरी है",
     "movesNeedAttention_other": "{{count}} मूव पर ध्यान देना ज़रूरी है",
     "transfersActive_one": "{{count}} ट्रांसफ़र सक्रिय",
-    "transfersActive_other": "{{count}} ट्रांसफ़र सक्रिय",
-    "syncProgress": "सिंक प्रगति"
+    "transfersActive_other": "{{count}} ट्रांसफ़र सक्रिय"
   },
   "folderPicker": {
     "title": "फ़ोल्डर चुनें",
@@ -849,7 +848,6 @@
     "selectFolder": "लक्ष्य फ़ोल्डर चुनें"
   },
   "syncBanner": {
-    "openDetails": "पूरा सिंक विवरण खोलें",
     "synced": "सिंक हुआ",
     "objectsUpToDate": "{{n}} ऑब्जेक्ट अद्यतन",
     "bucketUpToDate": "बकेट अद्यतन है",
@@ -989,32 +987,6 @@
     "filesSelected_other": "{{count}} फ़ाइलें चुनी गईं",
     "parallel": "समानांतर",
     "parallelAria": "समानांतर में अपलोड होने वाली फ़ाइलें"
-  },
-  "sync": {
-    "overlay": {
-      "idle": {
-        "title": "तैयारी हो रही है...",
-        "description": "आपके बकेट को सिंक करने की तैयारी"
-      },
-      "fetching": {
-        "title": "फ़ाइलें प्राप्त हो रही हैं",
-        "description": "R2 से फ़ाइल सूची डाउनलोड हो रही है..."
-      },
-      "storing": {
-        "title": "डेटा कैश हो रहा है",
-        "description": "फ़ाइलें लोकल डेटाबेस में सहेजी जा रही हैं..."
-      },
-      "indexing": {
-        "title": "इंडेक्स बन रहा है",
-        "description": "फ़ोल्डर संरचना बन रही है..."
-      },
-      "complete": {
-        "title": "तैयार!",
-        "description": "आपकी फ़ाइलें ब्राउज़ करने के लिए तैयार हैं"
-      },
-      "filesFound": "फ़ाइलें मिलीं",
-      "filesCached": "फ़ाइलें कैश हुईं"
-    }
   },
   "files": {
     "menu": {

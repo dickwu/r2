@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import {
-  affectedMoveFolders,
+  affectedMoveQueries,
+  changedCacheQueries,
   createFolderInvalidator,
   matchesSyncRun,
   type SyncScope,
@@ -20,7 +21,7 @@ describe('sync task scope', () => {
     for (const field of Object.keys(scope))
       expect(matchesSyncRun(scope, { ...scope, [field]: 'old' })).toBe(false);
   });
-  test('move refreshes source/destination ancestors without touching unrelated buckets', () => {
+  test('move refreshes both buckets, down to the touched folders, and no unrelated one', () => {
     const task = {
       sourceProvider: 'r2',
       sourceAccountId: 'a',
@@ -32,13 +33,31 @@ describe('sync task scope', () => {
       destKey: 'other/y',
       deleteOriginal: true,
     };
-    expect(affectedMoveFolders(task)).toEqual([
-      ['folder-contents', 'r2', 'a', 'source', 'folder/'],
-      ['folder-contents', 'r2', 'a', 'source', ''],
+    const target = [
       ['folder-contents', 'aws', 'b', 'target', 'other/'],
       ['folder-contents', 'aws', 'b', 'target', ''],
+      ['bucket-summary', 'aws', 'b', 'target'],
+      ['bucket-search', 'aws', 'b', 'target'],
+    ];
+    expect(affectedMoveQueries(task)).toEqual([
+      ['folder-contents', 'r2', 'a', 'source', 'folder/'],
+      ['folder-contents', 'r2', 'a', 'source', ''],
+      ['bucket-summary', 'r2', 'a', 'source'],
+      ['bucket-search', 'r2', 'a', 'source'],
+      ...target,
     ]);
-    expect(affectedMoveFolders({ ...task, deleteOriginal: false })).toHaveLength(2);
+    expect(affectedMoveQueries({ ...task, deleteOriginal: false })).toEqual(target);
+  });
+  test('a write refreshes the folders it touched, the totals and the search', () => {
+    const changes = { cacheUpdatedPaths: ['a/'], removedPaths: ['a/b/'], createdPaths: ['c/'] };
+    expect(changedCacheQueries('r2', 'acct', 'photos', changes)).toEqual([
+      ['folder-contents', 'r2', 'acct', 'photos', 'a/'],
+      ['folder-contents', 'r2', 'acct', 'photos', ''],
+      ['bucket-summary', 'r2', 'acct', 'photos'],
+      ['bucket-search', 'r2', 'acct', 'photos'],
+    ]);
+    const none = { cacheUpdatedPaths: [], removedPaths: [], createdPaths: [] };
+    expect(changedCacheQueries('r2', 'acct', 'photos', none)).toEqual([]);
   });
   test('coalesces duplicate invalidations and cleanup discards queued work', async () => {
     const calls: string[][] = [];
