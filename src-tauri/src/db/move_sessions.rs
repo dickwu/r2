@@ -461,6 +461,17 @@ pub async fn update_move_progress(session_id: &str, progress: i64) -> DbResult<(
     Ok(())
 }
 
+/// A move that starts over has transferred nothing yet.
+pub async fn reset_move_progress(session_id: &str) -> DbResult<()> {
+    let conn = get_connection()?.lock().await;
+    conn.execute(
+        "UPDATE move_sessions SET progress = 0 WHERE id = ?1",
+        turso::params![session_id],
+    )
+    .await?;
+    Ok(())
+}
+
 /// Update move session status
 pub async fn update_move_status(
     session_id: &str,
@@ -579,6 +590,7 @@ async fn reset_missing_upload_on(
         }
         conn.execute("DELETE FROM move_upload_parts WHERE task_id = ?1", turso::params![journal.task_id.as_str()]).await?;
         conn.execute("DELETE FROM move_upload_sessions WHERE task_id = ?1", turso::params![journal.task_id.as_str()]).await?;
+        conn.execute("UPDATE move_sessions SET progress = 0 WHERE id = ?1", turso::params![journal.task_id.as_str()]).await?;
         conn.execute(
             "INSERT INTO move_journal (task_id, data) VALUES (?1, ?2) ON CONFLICT(task_id) DO UPDATE SET data = excluded.data",
             turso::params![journal.task_id.as_str(), serde_json::to_string(journal)?],
@@ -635,6 +647,19 @@ pub async fn delete_move_upload_parts(task_id: &str) -> DbResult<()> {
         turso::params![task_id],
     )
     .await?;
+    Ok(())
+}
+
+/// Forget a task's multipart upload and its parts.
+pub async fn delete_move_upload(task_id: &str) -> DbResult<()> {
+    let conn = get_connection()?.lock().await;
+    for table in ["move_upload_parts", "move_upload_sessions"] {
+        conn.execute(
+            &format!("DELETE FROM {table} WHERE task_id = ?1"),
+            turso::params![task_id],
+        )
+        .await?;
+    }
     Ok(())
 }
 
@@ -1078,8 +1103,13 @@ pub async fn delete_finished_moves(source_bucket: &str, source_account_id: &str)
     Ok(session_ids.len() as i64)
 }
 
-/// Delete all move sessions for a source bucket (only when no active moves)
-pub async fn delete_all_moves(source_bucket: &str, source_account_id: &str) -> DbResult<i64> {
+/// Delete the move sessions of a source bucket (only when no active moves), but
+/// not those whose copy may exist already: a stale UI must not discard a recovery
+/// receipt that was published just now. Returns how many went, and which stay.
+pub async fn delete_all_moves(
+    source_bucket: &str,
+    source_account_id: &str,
+) -> DbResult<(usize, Vec<String>)> {
     let conn = get_connection()?.lock().await;
     delete_all_moves_on(&conn, source_bucket, source_account_id).await
 }
@@ -1088,7 +1118,7 @@ async fn delete_all_moves_on(
     conn: &turso::Connection,
     source_bucket: &str,
     source_account_id: &str,
-) -> DbResult<i64> {
+) -> DbResult<(usize, Vec<String>)> {
     // First, get the IDs of all sessions (libsql doesn't support subqueries in IN clauses)
     let mut rows = conn
         .query(
@@ -1109,21 +1139,28 @@ async fn delete_all_moves_on(
         session_ids.push(row.get(0)?);
     }
 
-    // Validate the entire set under the same database lock before deleting
-    // anything. A stale UI must not discard a just-published recovery receipt.
-    for id in &session_ids {
-        if get_journal_on(conn, id).await?.is_some_and(|journal| {
-            matches!(
-                journal.stage.as_str(),
-                "copied" | "delete_pending" | "delete_unknown" | "outcome_unknown"
-            )
-        }) {
-            return Err("Resolve moves that need attention before clearing all tasks; their recovery records were retained".into());
-        }
-    }
-
+    let mut kept = Vec::new();
     // Delete related records and sessions for each ID
     for session_id in &session_ids {
+        if get_journal_on(conn, session_id)
+            .await?
+            .is_some_and(|journal| {
+                matches!(
+                    journal.stage.as_str(),
+                    "copied" | "delete_pending" | "delete_unknown" | "outcome_unknown"
+                )
+            })
+        {
+            // Its next automatic attempt would finish the move after all.
+            conn.execute(
+                "UPDATE move_sessions SET status = 'paused', error = NULL, updated_at = ?1
+                 WHERE id = ?2 AND status = 'pending'",
+                turso::params![chrono::Utc::now().timestamp(), session_id.as_str()],
+            )
+            .await?;
+            kept.push(session_id.clone());
+            continue;
+        }
         conn.execute(
             "DELETE FROM move_upload_parts WHERE task_id = ?1",
             turso::params![session_id.clone()],
@@ -1146,7 +1183,7 @@ async fn delete_all_moves_on(
         .await?;
     }
 
-    Ok(session_ids.len() as i64)
+    Ok((session_ids.len() - kept.len(), kept))
 }
 
 /// Clean up old finished sessions (older than 7 days)
@@ -1202,13 +1239,19 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn bulk_clear_rejects_unresolved_receipts_before_deleting_any_task() {
+    async fn bulk_clear_keeps_the_tasks_whose_copy_may_exist() {
         let database = turso::Builder::new_local(":memory:").build().await.unwrap();
         let conn = database.connect().unwrap();
         conn.execute_batch(get_table_sql()).await.unwrap();
-        for id in ["finished", "recover"] {
+        let add = async |id: &str| {
             conn.execute("INSERT INTO move_sessions (id, source_key, dest_key, source_bucket, source_account_id, source_provider, dest_bucket, dest_account_id, dest_provider, created_at, updated_at, status) VALUES (?1, 'x', 'y', 'source', 'account', 'r2', 'target', 'account', 'r2', 0, 0, 'cancelled')",turso::params![id]).await.unwrap();
-        }
+        };
+        let status = async |id: &str| -> String {
+            let sql = "SELECT status FROM move_sessions WHERE id = ?1";
+            let mut rows = conn.query(sql, turso::params![id]).await.unwrap();
+            rows.next().await.unwrap().unwrap().get(0).unwrap()
+        };
+        add("recover").await;
         let mut journal = MoveJournal {
             task_id: "recover".into(),
             stage: "copied".into(),
@@ -1231,17 +1274,16 @@ mod tests {
         ] {
             journal.stage = phase.into();
             save_journal_on(&conn, &journal).await.unwrap();
-            assert!(delete_all_moves_on(&conn, "source", "account")
-                .await
-                .is_err());
+            add("finished").await;
+            let cleared = delete_all_moves_on(&conn, "source", "account").await;
+            assert_eq!(cleared.unwrap(), (1, vec!["recover".to_string()]));
             let mut rows = conn
-                .query("SELECT count(*) FROM move_sessions", ())
+                .query("SELECT id FROM move_sessions", ())
                 .await
                 .unwrap();
-            assert_eq!(
-                rows.next().await.unwrap().unwrap().get::<i64>(0).unwrap(),
-                2
-            );
+            let left = rows.next().await.unwrap().unwrap();
+            assert_eq!(left.get::<String>(0).unwrap(), "recover");
+            assert!(rows.next().await.unwrap().is_none());
             assert_eq!(
                 get_journal_on(&conn, "recover")
                     .await
@@ -1250,15 +1292,20 @@ mod tests {
                     .stage,
                 phase
             );
+            assert_eq!(status("recover").await, "cancelled");
         }
+        // Its next automatic attempt would finish the move after all.
+        conn.execute("UPDATE move_sessions SET status = 'pending'", ())
+            .await
+            .unwrap();
+        let cleared = delete_all_moves_on(&conn, "source", "account").await;
+        assert_eq!(cleared.unwrap(), (0, vec!["recover".to_string()]));
+        assert_eq!(status("recover").await, "paused");
+
         journal.stage = "complete".into();
         save_journal_on(&conn, &journal).await.unwrap();
-        assert_eq!(
-            delete_all_moves_on(&conn, "source", "account")
-                .await
-                .unwrap(),
-            2
-        );
+        let cleared = delete_all_moves_on(&conn, "source", "account").await;
+        assert_eq!(cleared.unwrap(), (1, Vec::new()));
         assert!(get_journal_on(&conn, "recover").await.unwrap().is_none());
     }
 

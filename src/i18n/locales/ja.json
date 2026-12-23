@@ -725,6 +725,7 @@
     "clearedFinishedPartial": "完了した移動を消去しました（{{failed}} 件の移動元キューが失敗）",
     "clearAllFailed": "すべての移動を消去できませんでした",
     "clearedPartial": "移動を消去しました（{{failed}} 件の移動元キューが失敗）",
+    "clearedKept_other": "コピーがすでに作成されている可能性があるため、{{count}} 件の移動を残しました。再開するか、一覧から個別に削除してください。",
     "clearAllTitle": "すべての移動を消去",
     "clearAllDesc": "すべての移動タスクを消去してもよろしいですか？",
     "recovery": {

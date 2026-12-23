@@ -126,6 +126,8 @@ pub struct MoveBatchOperation {
     pub operation: String, // "clear_finished" | "clear_all" | "pause_all" | "resume_all"
     pub source_bucket: String,
     pub source_account_id: String,
+    /// The tasks that "clear_all" has kept, because their copy may exist already.
+    pub kept: Vec<String>,
 }
 
 #[cfg(test)]

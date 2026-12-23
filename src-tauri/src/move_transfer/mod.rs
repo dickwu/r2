@@ -7,5 +7,9 @@ pub(crate) mod planner;
 pub(crate) mod server_copy;
 mod state;
 pub(crate) mod stream;
+#[cfg(test)]
+pub(crate) mod test_store;
 mod types;
+#[cfg(test)]
+mod whole_move_tests;
 mod worker;

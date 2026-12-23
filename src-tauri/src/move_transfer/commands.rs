@@ -11,7 +11,8 @@ use tauri::{AppHandle, Emitter};
 use super::config::MoveConfig;
 use super::types::{MoveBatchOperation, MoveStatusChanged, MoveTaskDeleted};
 use super::worker::{
-    register_move_config, request_queue_run, MOVE_CANCEL_REGISTRY, MOVE_PAUSE_REGISTRY,
+    recovery_failure_status, register_move_config, request_queue_run, CANCELLED_TOO_LATE,
+    MOVE_CANCEL_REGISTRY, MOVE_PAUSE_REGISTRY,
 };
 
 #[derive(Debug, Deserialize)]
@@ -321,6 +322,7 @@ pub async fn pause_all_moves(
             operation: "pause_all".to_string(),
             source_bucket: source_bucket.clone(),
             source_account_id: source_account_id.clone(),
+            kept: Vec::new(),
         },
     );
 
@@ -411,6 +413,7 @@ pub async fn resume_all_moves(
             operation: "resume_all".to_string(),
             source_bucket: source_bucket.clone(),
             source_account_id: source_account_id.clone(),
+            kept: Vec::new(),
         },
     );
 
@@ -535,14 +538,11 @@ pub async fn cancel_move(app: AppHandle, task_id: String) -> Result<(), String> 
         let journal = db::move_sessions::get_move_journal(&task_id)
             .await
             .map_err(|e| e.to_string())?;
-        let status = super::worker::recovery_failure_status(
+        let status = recovery_failure_status(
             "cancelled: Move cancelled",
             journal.as_ref().map(|journal| journal.stage.as_str()),
         );
-        let error = (status == "outcome_unknown").then(|| {
-            "Cancellation cannot undo a possible remote commit; resume to reconcile this task"
-                .to_string()
-        });
+        let error = (status == "needs_action").then(|| CANCELLED_TOO_LATE.to_string());
         db::update_move_status(&task_id, status, error.as_deref())
             .await
             .map_err(|e| e.to_string())?;
@@ -629,13 +629,15 @@ pub async fn clear_finished_moves(
             operation: "clear_finished".to_string(),
             source_bucket: source_bucket.clone(),
             source_account_id: source_account_id.clone(),
+            kept: Vec::new(),
         },
     );
 
     Ok(deleted_count)
 }
 
-/// Clear all move tasks (only when no active moves)
+/// Clear all move tasks (only when no active moves), except for those whose copy
+/// may exist already. Returns how many of those there are.
 #[tauri::command]
 pub async fn clear_all_moves(
     app: AppHandle,
@@ -655,24 +657,29 @@ pub async fn clear_all_moves(
         return Err("Cannot clear all moves while moves are active".to_string());
     }
 
-    let deleted_count = db::delete_all_moves(&source_bucket, &source_account_id)
+    let (deleted_count, kept) = db::delete_all_moves(&source_bucket, &source_account_id)
         .await
         .map_err(|e| format!("Failed to clear all moves: {}", e))?;
     info!(
-        "clear_all_moves: deleted {} for {}/{}",
-        deleted_count, source_bucket, source_account_id
+        "clear_all_moves: deleted {}, kept {} for {}/{}",
+        deleted_count,
+        kept.len(),
+        source_bucket,
+        source_account_id
     );
 
+    let kept_count = kept.len() as i64;
     let _ = app.emit(
         "move-batch-operation",
         MoveBatchOperation {
             operation: "clear_all".to_string(),
             source_bucket: source_bucket.clone(),
             source_account_id: source_account_id.clone(),
+            kept,
         },
     );
 
-    Ok(deleted_count)
+    Ok(kept_count)
 }
 
 #[cfg(test)]

@@ -8,6 +8,7 @@ use crate::providers::s3_client::StorageErrorClass;
 use sha2::{Digest, Sha256};
 use std::{sync::atomic::AtomicBool, time::Duration};
 
+/// The largest object that one CopyObject may copy.
 pub(crate) const SINGLE_COPY_LIMIT: u64 = 5 * 1024 * 1024 * 1024;
 pub(crate) const TRANSFER_MARKER: &str = "r2-move-task";
 
@@ -211,8 +212,13 @@ pub(crate) fn storage_error(
     detail: impl std::fmt::Display,
     mutation: bool,
 ) -> String {
-    let class = crate::providers::s3_client::classify_storage_error(code, status, mutation).label();
-    format!("{class}: {operation}: {detail}")
+    let class = match status {
+        // Another write of the same key is under way. That one, or an earlier
+        // request of this move, decides what the next attempt finds.
+        Some(409) => StorageErrorClass::Transient,
+        _ => crate::providers::s3_client::classify_storage_error(code, status, mutation),
+    };
+    format!("{}: {operation}: {detail}", class.label())
 }
 
 pub(crate) async fn head_identity_checked(
@@ -441,7 +447,13 @@ async fn verify_object_content_once(
         .set_version_id(destination.identity.version_id.clone())
         .send();
     let (source_get, dest_get) = tokio::join!(source_get, dest_get);
-    let source_get = source_get.map_err(|error| AttemptError::from_sdk(&error))?;
+    let source_get = source_get.map_err(|error| {
+        let mut error = AttemptError::from_sdk(&error);
+        if error.class == StorageErrorClass::NotFound {
+            error.message = "The source no longer exists, so its copy at the destination cannot be compared with it".into();
+        }
+        error
+    })?;
     let dest_get = dest_get.map_err(|error| AttemptError::from_sdk(&error))?;
     if source_get.e_tag() != Some(source.identity.etag.as_str())
         || dest_get.e_tag() != Some(destination.identity.etag.as_str())

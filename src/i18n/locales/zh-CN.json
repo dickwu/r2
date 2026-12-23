@@ -725,6 +725,7 @@
     "clearedFinishedPartial": "已清除已完成的移动（{{failed}} 个源队列失败）",
     "clearAllFailed": "清除所有移动失败",
     "clearedPartial": "已清除移动（{{failed}} 个源队列失败）",
+    "clearedKept_other": "保留了 {{count}} 个移动任务，因为文件可能已经复制过去。请继续这些任务，或在列表中逐个删除。",
     "clearAllTitle": "清除所有移动",
     "clearAllDesc": "确定要清除所有移动任务吗？",
     "recovery": {

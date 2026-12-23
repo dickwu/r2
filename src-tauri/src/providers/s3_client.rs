@@ -138,7 +138,7 @@ pub fn create_s3_client(config: &S3ClientConfig<'_>) -> S3Result<Client> {
         .timeout_config(
             TimeoutConfig::builder()
                 .connect_timeout(Duration::from_secs(10))
-                .read_timeout(Duration::from_secs(30))
+                .read_timeout(first_byte_timeout())
                 .operation_attempt_timeout(Duration::from_secs(120))
                 .operation_timeout(Duration::from_secs(120))
                 .build(),
@@ -165,6 +165,20 @@ pub fn create_s3_client(config: &S3ClientConfig<'_>) -> S3Result<Client> {
     }
     clients.insert(key, (client.clone(), Instant::now()));
     Ok(client)
+}
+
+#[cfg(test)]
+tokio::task_local! {
+    /// How long the clients that a test creates wait for an answer to begin.
+    pub(crate) static TEST_FIRST_BYTE_TIMEOUT: Duration;
+}
+
+fn first_byte_timeout() -> Duration {
+    #[cfg(test)]
+    if let Ok(timeout) = TEST_FIRST_BYTE_TIMEOUT.try_with(|timeout| *timeout) {
+        return timeout;
+    }
+    Duration::from_secs(30)
 }
 
 fn client_key(config: &S3ClientConfig<'_>) -> [u8; 32] {

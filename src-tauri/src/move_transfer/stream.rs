@@ -108,17 +108,36 @@ impl MultipartPlan {
     }
 }
 
-pub(crate) fn data_timeouts(bytes: u64) -> aws_sdk_s3::config::Builder {
+fn timeouts(attempt: Duration) -> aws_sdk_s3::config::Builder {
     aws_sdk_s3::config::Builder::new().timeout_config(
         TimeoutConfig::builder()
-            .operation_timeout(attempt_timeout(bytes))
-            .operation_attempt_timeout(attempt_timeout(bytes))
+            .operation_timeout(attempt)
+            .operation_attempt_timeout(attempt)
             .connect_timeout(Duration::from_secs(10))
-            // Upload response headers normally arrive only after the request body.
-            // This first-byte timeout must allow the same size budget as the upload.
-            .read_timeout(attempt_timeout(bytes))
+            // Response headers normally arrive only after the request body, or
+            // after the work. This first-byte timeout must allow the same time.
+            .read_timeout(attempt)
             .build(),
     )
+}
+
+/// For a request that carries `bytes`.
+pub(crate) fn data_timeouts(bytes: u64) -> aws_sdk_s3::config::Builder {
+    timeouts(attempt_timeout(bytes))
+}
+
+/// How long the storage may take to copy or assemble `bytes` by itself. It copies
+/// no more than 5 GiB at once, and assembling more than that moves no bytes.
+pub(crate) fn copy_timeout(bytes: u64) -> Duration {
+    let copied = bytes.min(super::planner::SINGLE_COPY_LIMIT);
+    Duration::from_secs(120 + copied.div_ceil(8 * protocol::MIB))
+}
+
+/// For a request that makes the storage copy or assemble `bytes`. The 30 s that
+/// the client allows for the first byte would end a long one, and then every
+/// repetition of it.
+pub(crate) fn copy_timeouts(bytes: u64) -> aws_sdk_s3::config::Builder {
+    timeouts(copy_timeout(bytes))
 }
 
 async fn save_phase(journal: &mut MoveJournal, phase: &str) -> Result<(), String> {
@@ -446,10 +465,13 @@ pub(crate) async fn reconcile_uploaded_destination(
     save_phase(journal, "copied").await
 }
 
-/// An absent destination after an unknown completion is not proof of failure.
-/// Only an explicit missing upload ID permits the atomic conditional restart.
+/// The destination is absent, and nobody knows what became of the request that
+/// publishes it: the network failed, or the user paused the move. The move goes
+/// on and sends it again under the same If-None-Match. Should the first one
+/// still arrive, neither can overwrite anything.
+/// Returns whether the destination has turned up in the meantime.
 #[allow(clippy::too_many_arguments)]
-pub(crate) async fn recover_absent_multipart(
+pub(crate) async fn recover_absent_destination(
     source_config: &MoveConfig,
     dest_config: &MoveConfig,
     session: &MoveSession,
@@ -457,15 +479,13 @@ pub(crate) async fn recover_absent_multipart(
     cancelled: &AtomicBool,
     paused: &AtomicBool,
 ) -> Result<bool, String> {
-    if journal.destination.is_some() {
-        return Err("conflict: An acknowledged destination is now absent; do not recreate an object another client may have deleted. Source retained.".into());
-    }
-    let (upload_id, part_size) = db::get_move_upload_session(&session.id)
+    let upload = db::get_move_upload_session(&session.id)
         .await
-        .map_err(|error| format!("Cannot inspect unknown multipart upload: {error}"))?
-        .ok_or(
-            "outcome_unknown: Destination publication cannot yet be confirmed; source retained",
-        )?;
+        .map_err(|error| format!("Cannot inspect unknown multipart upload: {error}"))?;
+    let Some((upload_id, part_size)) = upload else {
+        save_phase(journal, "transferring").await?;
+        return Ok(false);
+    };
     let plan = MultipartPlan::new(dest_config, journal.source.size, Some(part_size as u64))?;
     let client = dest_config.client().await?;
     let local = db::get_move_upload_parts(&session.id)
@@ -492,7 +512,9 @@ pub(crate) async fn recover_absent_multipart(
     .await?
     .is_some()
     {
-        return Err("outcome_unknown: Multipart upload still exists; completion may still be in flight, source retained".into());
+        // Its parts are all there, and it can be published only once.
+        save_phase(journal, "transferring").await?;
+        return Ok(false);
     }
     recover_missing_upload(
         source_config,
@@ -556,6 +578,7 @@ async fn recover_missing_upload(
     }
 }
 
+#[allow(deprecated)] // AWS SDK has not exposed a string setter for outgoing Expires.
 #[allow(clippy::too_many_arguments)]
 async fn prepare_multipart_upload(
     dest_client: &aws_sdk_s3::Client,
@@ -592,10 +615,19 @@ async fn prepare_multipart_upload(
                     .set_content_disposition(source_head.content_disposition().map(str::to_owned))
                     .set_content_encoding(source_head.content_encoding().map(str::to_owned))
                     .set_content_language(source_head.content_language().map(str::to_owned))
+                    .set_expires(source_head.expires().cloned())
                     .send(),
             )
             .await?
-            .map_err(|e| describe_s3_error(&e))?;
+            .map_err(|e| {
+                storage_error(
+                    "CreateMultipartUpload",
+                    e.code(),
+                    e.raw_response().map(|r| r.status().as_u16()),
+                    describe_s3_error(&e),
+                    false,
+                )
+            })?;
             let upload_id = output
                 .upload_id()
                 .ok_or("CreateMultipartUpload returned no upload ID")?
@@ -624,7 +656,7 @@ async fn prepare_multipart_upload(
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn stream_multipart(
+pub(super) async fn stream_multipart(
     http: &Client,
     source_client: &aws_sdk_s3::Client,
     dest_client: &aws_sdk_s3::Client,
@@ -846,6 +878,8 @@ async fn finish_multipart_upload(
                     .set_parts(Some(parts))
                     .build(),
             )
+            .customize()
+            .config_override(copy_timeouts(journal.source.size))
             .send(),
     )
     .await?;
@@ -881,6 +915,11 @@ async fn finish_multipart_upload(
             if matches!(status, Some(400..=499)) && !matches!(status, Some(404 | 408)) {
                 save_phase(journal, "transferring").await?;
             }
+            if status == Some(409) {
+                // Another write of the destination came in between. AWS wants a
+                // new upload then.
+                super::worker::start_over(session, dest_config).await?;
+            }
             return Err(message);
         }
     };
@@ -888,6 +927,7 @@ async fn finish_multipart_upload(
     Ok(journal.source.size)
 }
 
+#[allow(deprecated)] // AWS SDK has not exposed a string setter for outgoing Expires.
 #[allow(clippy::too_many_arguments)]
 async fn stream_single_put(
     http: &Client,
@@ -932,6 +972,7 @@ async fn stream_single_put(
             .set_content_disposition(source_head.content_disposition().map(str::to_owned))
             .set_content_encoding(source_head.content_encoding().map(str::to_owned))
             .set_content_language(source_head.content_language().map(str::to_owned))
+            .set_expires(source_head.expires().cloned())
             .body(ByteStream::new(
                 payload
                     .body
@@ -1611,7 +1652,7 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn unknown_completion_requires_missing_mpu_and_fresh_absence_before_reset() {
+    async fn unknown_completion_keeps_its_upload_unless_that_is_missing() {
         let _guard = test_db_guard().await;
         use crate::test_s3::{serve, Response};
         for missing in [false, true] {
@@ -1631,7 +1672,7 @@ pub(crate) mod tests {
             })
             .await;
             let config = fixture_config(&fixture.endpoint);
-            let result = recover_absent_multipart(
+            let result = recover_absent_destination(
                 &config,
                 &config,
                 &session,
@@ -1648,12 +1689,12 @@ pub(crate) mod tests {
                     .is_none());
                 assert_eq!(journal.stage, "transferring");
             } else {
-                assert!(result.unwrap_err().starts_with("outcome_unknown:"));
+                assert!(!result.unwrap());
                 assert!(db::get_move_upload_session(&session.id)
                     .await
                     .unwrap()
                     .is_some());
-                assert_eq!(journal.stage, "outcome_unknown");
+                assert_eq!(journal.stage, "transferring");
             }
             let requests = fixture.requests.lock().unwrap();
             assert_eq!(
@@ -2044,49 +2085,5 @@ pub(crate) mod tests {
                 PARTS as usize
             );
         }
-    }
-
-    #[tokio::test]
-    async fn unknown_upload_with_a_destination_receipt_never_restarts_after_disappearance() {
-        let _guard = test_db_guard().await;
-        use crate::test_s3::{serve, Response};
-        let (session, mut journal) = journal_fixture("acknowledged-destination-missing", 8).await;
-        let receipt = SourceIdentity {
-            size: 8,
-            etag: "\"acknowledged\"".into(),
-            version_id: None,
-        };
-        journal.destination = Some(receipt.clone());
-        save_move_journal(&journal).await.unwrap();
-        let fixture = serve(|_| async { Response::empty(404) }).await;
-        let config = fixture_config(&fixture.endpoint);
-        let error = recover_absent_multipart(
-            &config,
-            &config,
-            &session,
-            &mut journal,
-            &AtomicBool::new(false),
-            &AtomicBool::new(false),
-        )
-        .await
-        .unwrap_err();
-        assert!(error.starts_with("conflict:"));
-        assert!(fixture.requests.lock().unwrap().is_empty());
-        assert!(db::get_move_upload_session(&session.id)
-            .await
-            .unwrap()
-            .is_some());
-        assert_eq!(
-            get_move_journal(&session.id)
-                .await
-                .unwrap()
-                .unwrap()
-                .destination,
-            Some(receipt)
-        );
-        assert_eq!(
-            db::get_move_upload_parts(&session.id).await.unwrap().len(),
-            1
-        );
     }
 }

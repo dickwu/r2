@@ -809,6 +809,9 @@
     "clearedFinishedPartial": "Se borraron los movimientos finalizados ({{failed}} cola(s) de origen fallaron)",
     "clearAllFailed": "No se pudieron borrar todos los movimientos",
     "clearedPartial": "Se borraron los movimientos ({{failed}} cola(s) de origen fallaron)",
+    "clearedKept_one": "Se conservó {{count}} movimiento porque su copia podría existir ya. Reanúdalo o elimínalo en la lista.",
+    "clearedKept_many": "Se conservaron {{count}} movimientos porque sus copias podrían existir ya. Reanúdalos o elimínalos en la lista.",
+    "clearedKept_other": "Se conservaron {{count}} movimientos porque sus copias podrían existir ya. Reanúdalos o elimínalos en la lista.",
     "clearAllTitle": "Borrar todos los movimientos",
     "clearAllDesc": "¿Seguro que quieres borrar todas las tareas de movimiento?",
     "recovery": {

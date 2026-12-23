@@ -48,6 +48,8 @@ export interface MoveBatchOperationEvent {
   operation: string; // "clear_finished" | "clear_all" | "pause_all" | "resume_all"
   source_bucket: string;
   source_account_id: string;
+  /** The tasks "clear_all" has not deleted, because their copy may exist already. */
+  kept: string[];
 }
 
 export type MoveStatus =
@@ -116,6 +118,7 @@ interface MoveStore {
   handleProgressEvent: (event: MoveProgressEvent) => void;
   handleStatusChanged: (event: MoveStatusChangedEvent) => void;
   handleTaskDeleted: (event: MoveTaskDeletedEvent) => void;
+  handleAllCleared: (event: MoveBatchOperationEvent) => void;
 }
 
 function mapStatus(dbStatus: string): MoveStatus {
@@ -446,6 +449,17 @@ export const useMoveStore = create<MoveStore>((set, get) => {
         tasks: state.tasks.filter((t) => t.id !== event.task_id),
       }));
     },
+
+    handleAllCleared: (event) => {
+      set((state) => ({
+        tasks: state.tasks.filter(
+          (t) =>
+            t.sourceBucket !== event.source_bucket ||
+            t.sourceAccountId !== event.source_account_id ||
+            event.kept.includes(t.id)
+        ),
+      }));
+    },
   };
 });
 
@@ -534,15 +548,7 @@ export async function setupGlobalMoveListeners(): Promise<void> {
       async (event) => {
         const payload = event.payload;
         if (payload.operation === 'clear_all') {
-          useMoveStore.setState((state) => ({
-            tasks: state.tasks.filter(
-              (task) =>
-                !(
-                  task.sourceBucket === payload.source_bucket &&
-                  task.sourceAccountId === payload.source_account_id
-                )
-            ),
-          }));
+          useMoveStore.getState().handleAllCleared(payload);
           return;
         } else if (payload.operation === 'clear_finished') {
           useMoveStore.setState((state) => ({

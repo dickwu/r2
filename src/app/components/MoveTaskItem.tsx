@@ -63,9 +63,20 @@ function MoveTaskItem({ task, onResume }: MoveTaskItemProps) {
   const getActions = () => {
     if (isMoveAwaitingAction(task.status)) {
       return (
-        <Button size="small" icon={<PlayCircleOutlined />} onClick={handleResume}>
-          Review / resume
-        </Button>
+        <Space size={4}>
+          <Button size="small" icon={<PlayCircleOutlined />} onClick={handleResume}>
+            {t('dock.resume')}
+          </Button>
+          <Tooltip title={t('tasks.delete')}>
+            <Button
+              type="text"
+              size="small"
+              danger
+              icon={<DeleteOutlined />}
+              onClick={handleDelete}
+            />
+          </Tooltip>
+        </Space>
       );
     }
     switch (task.status) {

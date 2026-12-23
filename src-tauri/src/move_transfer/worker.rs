@@ -20,6 +20,7 @@ use super::state::{update_move_status, update_move_status_with_progress};
 use super::stream::{shared_http_client, stream_transfer_without_temp};
 use super::types::{MoveProgress, MoveStatusChanged, MAX_CONCURRENT_MOVES};
 use crate::db::move_sessions::{get_move_journal, save_move_journal, MoveJournal};
+use crate::providers::s3_client::{describe_s3_error, s3_error_class, StorageErrorClass};
 
 // Global cancel/pause registry for move tasks (using std::sync::Mutex for Send compatibility)
 lazy_static::lazy_static! {
@@ -84,7 +85,7 @@ fn get_or_create_queue_sender(
 }
 
 /// Result of move_file_internal indicating upload completion
-struct MoveUploadResult {
+pub(super) struct MoveUploadResult {
     uploaded_size: u64,
     delete_original: bool,
 }
@@ -99,9 +100,9 @@ fn check_control(cancelled: &AtomicBool, paused: &AtomicBool) -> Result<(), Stri
     Ok(())
 }
 
-/// Only a positive capability answer may take a Move off the relay. A probe
-/// that fails (network, a 403 on the probe prefix, anything) keeps the relay
-/// that 0.3.5 used and is logged; it never fails the Move.
+/// Only a positive capability answer may take a Move off the relay. A probe that
+/// fails (network, a 403 on the probe prefix, anything) is logged and counts as a
+/// no; it never fails the Move.
 async fn capability_confirmed(
     task_id: &str,
     config: &MoveConfig,
@@ -113,7 +114,7 @@ async fn capability_confirmed(
             Ok(false) => return false,
             Err(error) => {
                 warn!(
-                    "move_capability_probe_failed: {} condition={:?} error={}; relaying",
+                    "move_capability_probe_failed: {} condition={:?} error={}",
                     task_id, condition, error
                 );
                 return false;
@@ -127,7 +128,7 @@ async fn capability_confirmed(
 /// endpoint that is neither native AWS nor R2 only once its conditions are
 /// confirmed. Large objects on such endpoints relay, as in v0.3.5: multipart
 /// copy there must first be validated on the exact deployment (review NEXT-02).
-async fn execution_plan(
+pub(super) async fn execution_plan(
     session: &MoveSession,
     source_config: &MoveConfig,
     dest_config: &MoveConfig,
@@ -140,63 +141,187 @@ async fn execution_plan(
         &session.dest_key,
         size,
     )?;
-    if plan == TransferPlan::SingleCopy
-        && !super::planner::native_aws(dest_config)
-        && !matches!(dest_config, MoveConfig::R2(_))
-        && !capability_confirmed(
-            &session.id,
-            dest_config,
-            &[Condition::CopyCreate, Condition::CopySource],
-        )
-        .await
-    {
-        return Ok(TransferPlan::Relay);
+    if plan != TransferPlan::SingleCopy {
+        return Ok(plan);
     }
-    Ok(plan)
+    // A relay that took over from a refused copy goes on with its saved parts;
+    // a copy that works by now would leave them behind.
+    let has_upload = db::get_move_upload_session(&session.id)
+        .await
+        .map_err(|e| e.to_string())?
+        .is_some();
+    let copies = !has_upload
+        && (super::planner::native_aws(dest_config)
+            || matches!(dest_config, MoveConfig::R2(_))
+            || capability_confirmed(
+                &session.id,
+                dest_config,
+                &[Condition::CopyCreate, Condition::CopySource],
+            )
+            .await);
+    Ok(if copies {
+        TransferPlan::SingleCopy
+    } else {
+        TransferPlan::Relay
+    })
 }
 
-/// Older builds downgraded a missing completion to transferring. A saved
-/// MPU and our marker identify a candidate only; bytes still must be verified.
+/// A server-side copy is signed with the destination's key alone, which often
+/// may not read the source: another AWS account, or an R2 token for one bucket.
+/// These two requests read it. A refusal of any other is about the destination.
+pub(super) fn source_read_refused(error: &str, source: &MoveConfig, dest: &MoveConfig) -> bool {
+    source.access_key_id() != dest.access_key_id()
+        && ["CopyObject", "UploadPartCopy"]
+            .iter()
+            .any(|request| error.starts_with(&format!("needs_auth: {request}:")))
+}
+
+/// Copy on the server if the plan says so, and through the app, which reads the
+/// source with its own key, where the storage refuses that. Such a refusal
+/// leaves nothing in flight, and the relay continues a multipart upload that
+/// was already started.
 #[allow(clippy::too_many_arguments)]
-async fn reconcile_legacy_multipart(
+pub(super) async fn run_plan(
+    plan: TransferPlan,
+    client: &Client,
+    session: &MoveSession,
+    source_config: &MoveConfig,
+    dest_config: &MoveConfig,
+    source_head: &aws_sdk_s3::operation::head_object::HeadObjectOutput,
+    journal: &mut MoveJournal,
+    app: Option<&AppHandle>,
+    cancelled: &Arc<AtomicBool>,
+    paused: &Arc<AtomicBool>,
+) -> Result<u64, String> {
+    if matches!(plan, TransferPlan::SingleCopy | TransferPlan::MultipartCopy) {
+        let copied = Box::pin(super::server_copy::copy(
+            plan,
+            session,
+            dest_config,
+            source_head,
+            journal,
+            app,
+            cancelled,
+            paused,
+        ))
+        .await;
+        match copied {
+            Err(error) if source_read_refused(&error, source_config, dest_config) => {
+                warn!("move_copy_refused: {} {}; relaying", session.id, error);
+            }
+            result => return result,
+        }
+    } else if plan != TransferPlan::Relay {
+        return Err("conflict: Invalid transfer plan".into());
+    }
+    Box::pin(stream_transfer_without_temp(
+        client,
+        session,
+        source_config,
+        dest_config,
+        app,
+        cancelled,
+        paused,
+    ))
+    .await
+}
+
+/// Forget the multipart upload of a move that needs it no longer. Aborting it is
+/// best effort: a storage that cannot do that now keeps its parts for a while.
+async fn abandon_upload(session: &MoveSession, dest_config: &MoveConfig) -> Result<(), String> {
+    let saved = db::get_move_upload_session(&session.id)
+        .await
+        .map_err(|e| e.to_string())?;
+    let Some((upload_id, _)) = saved else {
+        return Ok(());
+    };
+    let client = dest_config.client().await?;
+    let aborted = client
+        .abort_multipart_upload()
+        .bucket(dest_config.bucket())
+        .key(&session.dest_key)
+        .upload_id(upload_id)
+        .send()
+        .await;
+    // The upload that made a finished copy does not exist any more.
+    let left = aborted
+        .err()
+        .filter(|error| s3_error_class(error, true) != StorageErrorClass::NotFound);
+    if let Some(error) = left {
+        warn!(
+            "move_upload_not_aborted: {} {}",
+            session.id,
+            describe_s3_error(&error)
+        );
+    }
+    db::move_sessions::delete_move_upload(&session.id)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// What has been copied or uploaded so far is of no use: the next attempt begins
+/// a new upload.
+pub(super) async fn start_over(
+    session: &MoveSession,
+    dest_config: &MoveConfig,
+) -> Result<(), String> {
+    abandon_upload(session, dest_config).await?;
+    db::move_sessions::reset_move_progress(&session.id)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// What a move that knows of no copy finds at its destination: nothing, or an
+/// object and whether that is its own copy after all, which is then recorded. A
+/// request whose reply was lost can arrive after the move went on, and older
+/// builds downgraded a missing completion to transferring. Our marker
+/// identifies a candidate only; bytes still must be verified.
+async fn find_own_copy(
     source_config: &MoveConfig,
     dest_config: &MoveConfig,
     session: &MoveSession,
     journal: &mut MoveJournal,
-    identity: crate::db::move_sessions::SourceIdentity,
-    head: &aws_sdk_s3::operation::head_object::HeadObjectOutput,
     cancelled: &AtomicBool,
     paused: &AtomicBool,
-) -> Result<bool, String> {
-    if journal.stage != "transferring"
-        || head
-            .metadata()
-            .and_then(|metadata| metadata.get(TRANSFER_MARKER))
-            .map(String::as_str)
-            != Some(session.id.as_str())
-        || db::get_move_upload_session(&session.id)
-            .await
-            .map_err(|e| e.to_string())?
-            .is_none()
-    {
-        return Ok(false);
+) -> Result<Option<bool>, String> {
+    let found = super::stream::protocol::interruptible(
+        cancelled,
+        paused,
+        head_identity_checked(dest_config, &session.dest_key, cancelled, paused),
+    )
+    .await??;
+    let Some((identity, head)) = found else {
+        return Ok(None);
+    };
+    let marker = head
+        .metadata()
+        .and_then(|metadata| metadata.get(TRANSFER_MARKER));
+    if journal.stage != "transferring" || marker != Some(&session.id) {
+        return Ok(Some(false));
     }
+    // If the comparison is interrupted, the copy exists: cancelling the move now
+    // is up to the user.
+    journal.stage = "outcome_unknown".into();
+    save_move_journal(journal)
+        .await
+        .map_err(|e| e.to_string())?;
     super::stream::reconcile_uploaded_destination(
         source_config,
         dest_config,
         session,
         journal,
         identity,
-        head,
+        &head,
         cancelled,
         paused,
     )
     .await?;
-    Ok(true)
+    abandon_upload(session, dest_config).await?;
+    Ok(Some(true))
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn move_file_internal(
+pub(super) async fn move_file_internal(
     client: &Client,
     session: &MoveSession,
     source_config: &MoveConfig,
@@ -229,6 +354,7 @@ async fn move_file_internal(
     let mut stored = get_move_journal(&session.id)
         .await
         .map_err(|e| e.to_string())?;
+    let mut copy_removed = false;
     if let Some(journal) = stored.clone() {
         if journal.source_scope != source_scope || journal.dest_scope != dest_scope {
             return Err(
@@ -279,19 +405,28 @@ async fn move_file_internal(
                     save_move_journal(&reconciled)
                         .await
                         .map_err(|e| e.to_string())?;
+                    abandon_upload(session, dest_config).await?;
                     return Ok(Some(MoveUploadResult {
                         uploaded_size: journal.source.size,
                         delete_original: session.delete_original,
                     }));
                 }
-                if journal.stage != "outcome_unknown" {
-                    return Err(
-                        "outcome_unknown: Verified destination no longer exists; source retained"
-                            .into(),
-                    );
-                }
                 let mut recovered = journal.clone();
-                if Box::pin(super::stream::recover_absent_multipart(
+                if journal.stage != "outcome_unknown" || journal.destination.is_some() {
+                    // The copy was made and somebody has removed it since.
+                    copy_removed = true;
+                }
+                if copy_removed && journal.retry.attempt_count > 0 {
+                    // Decided below, when it is known whether the source is left.
+                } else if copy_removed {
+                    start_over(session, dest_config).await?;
+                    recovered.stage = "transferring".into();
+                    recovered.destination = None;
+                    recovered.metrics = Default::default();
+                    save_move_journal(&recovered)
+                        .await
+                        .map_err(|e| e.to_string())?;
+                } else if Box::pin(super::stream::recover_absent_destination(
                     source_config,
                     dest_config,
                     session,
@@ -306,8 +441,6 @@ async fn move_file_internal(
                         delete_original: session.delete_original,
                     }));
                 }
-                // The upload ID is proven missing, and a fresh HEAD confirmed
-                // absence. Its atomic reset permits only a new conditional upload.
                 stored = Some(recovered);
             }
             _ => {
@@ -337,7 +470,16 @@ async fn move_file_internal(
         )),
     )
     .await??
-    .ok_or_else(|| "not_found: Move source does not exist".to_string())?;
+    .ok_or(if copy_removed {
+        "not_found: Neither the source nor its copy exists any more; nothing is left to move"
+    } else {
+        "not_found: Move source does not exist"
+    })?;
+    if copy_removed && stored.as_ref().is_some_and(|j| j.retry.attempt_count > 0) {
+        // An automatic retry must not bring the copy back: they may have wanted
+        // it gone. When the user resumes the move, it starts over.
+        return Err("needs_action: The finished copy was removed, and the source is still there. Resume the move to copy it again".into());
+    }
     let mut journal = match stored {
         Some(journal) => {
             if journal.source != source_identity {
@@ -359,36 +501,16 @@ async fn move_file_internal(
             metrics: Default::default(),
         },
     };
-    if let Some((identity, head)) = super::stream::protocol::interruptible(
-        cancelled,
-        paused,
-        Box::pin(head_identity_checked(
-            dest_config,
-            &session.dest_key,
-            cancelled,
-            paused,
-        )),
-    )
-    .await??
-    {
-        if Box::pin(reconcile_legacy_multipart(
-            source_config,
-            dest_config,
-            session,
-            &mut journal,
-            identity,
-            &head,
-            cancelled,
-            paused,
-        ))
-        .await?
-        {
-            return Ok(Some(MoveUploadResult {
-                uploaded_size: journal.source.size,
-                delete_original: session.delete_original,
-            }));
-        }
-        return Err("conflict: Destination already exists; choose another name. Existing objects are never overwritten by a move.".into());
+    let finished = |size| {
+        Ok(Some(MoveUploadResult {
+            uploaded_size: size,
+            delete_original: session.delete_original,
+        }))
+    };
+    match Box::pin(find_own_copy(source_config, dest_config, session, &mut journal, cancelled, paused)).await? {
+        None => {}
+        Some(true) => return finished(journal.source.size),
+        Some(false) => return Err("conflict: Destination already exists; choose another name. Existing objects are never overwritten by a move.".into()),
     }
     save_move_journal(&journal)
         .await
@@ -400,40 +522,45 @@ async fn move_file_internal(
         journal.source.size,
     ))
     .await?;
-    let uploaded_size = match plan {
-        TransferPlan::SingleCopy | TransferPlan::MultipartCopy => {
-            Box::pin(super::server_copy::copy(
-                plan,
-                session,
-                dest_config,
-                &source_head,
-                &mut journal,
-                app,
-                cancelled,
-                paused,
-            ))
-            .await?
-        }
-        TransferPlan::Relay => {
-            Box::pin(stream_transfer_without_temp(
-                client,
-                session,
-                source_config,
-                dest_config,
-                app,
-                cancelled,
-                paused,
-            ))
-            .await?
-        }
-        _ => return Err("conflict: Invalid transfer plan".into()),
-    };
+    let uploaded_size = Box::pin(run_plan(
+        plan,
+        client,
+        session,
+        source_config,
+        dest_config,
+        &source_head,
+        &mut journal,
+        app,
+        cancelled,
+        paused,
+    ))
+    .await;
     // The protocol engine may have persisted a response identity. Reload it
     // before checking the currently visible destination.
     let mut journal = get_move_journal(&session.id)
         .await
         .map_err(|e| e.to_string())?
         .ok_or("Missing move recovery journal")?;
+    let uploaded_size = match uploaded_size {
+        // What is in the way can be the copy that an earlier attempt of this move
+        // has asked for.
+        Err(error) if error.starts_with("conflict:") => {
+            return match Box::pin(find_own_copy(
+                source_config,
+                dest_config,
+                session,
+                &mut journal,
+                cancelled,
+                paused,
+            ))
+            .await?
+            {
+                Some(true) => finished(journal.source.size),
+                _ => Err(error),
+            };
+        }
+        copied => copied?,
+    };
     let (destination, head) = super::stream::protocol::interruptible(
         cancelled,
         paused,
@@ -503,19 +630,17 @@ fn failure_status(error: &str) -> &'static str {
 }
 
 pub(crate) fn recovery_failure_status(error: &str, phase: Option<&str>) -> &'static str {
-    let status = failure_status(error);
-    if matches!(phase, Some("outcome_unknown" | "delete_unknown"))
-        && matches!(status, "cancelled" | "paused" | "error")
-    {
-        "outcome_unknown"
-    } else if status == "cancelled" && phase == Some("delete_pending") {
-        "delete_pending"
-    } else if matches!(status, "error" | "cancelled")
-        && matches!(phase, Some("copied" | "delete_pending"))
-    {
-        "needs_action"
-    } else {
-        status
+    let unknown = matches!(phase, Some("outcome_unknown" | "delete_unknown"));
+    let copied = matches!(phase, Some("copied" | "delete_pending"));
+    match failure_status(error) {
+        // The copy may be there already, and only the user can say what to do
+        // about it. Unlike the others, this status is resumed neither together
+        // with other moves nor after a restart.
+        "cancelled" if unknown || copied => "needs_action",
+        "error" if unknown => "outcome_unknown",
+        "error" if copied => "needs_action",
+        // A paused move finds out by itself how far it got when it goes on.
+        status => status,
     }
 }
 
@@ -590,6 +715,30 @@ fn schedule_retry_wakeup_for_source(
     });
 }
 
+/// The message of a move whose last request may or may not have taken effect.
+pub(super) fn unknown_outcome_message(error: &str) -> String {
+    let reason = error.strip_prefix("outcome_unknown: ").unwrap_or(error);
+    format!(
+        "outcome_unknown: {reason}. A remote mutation may have committed; its recovery record was retained."
+    )
+}
+
+/// The message of a move that was cancelled when its copy may have been made.
+pub(super) const CANCELLED_TOO_LATE: &str = "needs_action: The move was cancelled, but its copy may already be at the destination. Resume the move to finish it, or delete the task to leave everything as it is.";
+
+fn is_transient(error: &str) -> bool {
+    error.starts_with("transient:") || error.contains(": transient:")
+}
+
+/// A move is not tried again by itself if the user paused or cancelled it while
+/// it was failing.
+fn heed_controls(error: String, cancelled: &AtomicBool, paused: &AtomicBool) -> String {
+    match check_control(cancelled, paused) {
+        Err(stopped) if is_transient(&error) => stopped,
+        _ => error,
+    }
+}
+
 async fn report_failure(app: &AppHandle, session: &MoveSession, error: String) {
     let phase = get_move_journal(&session.id).await;
     let status = match &phase {
@@ -599,14 +748,12 @@ async fn report_failure(app: &AppHandle, session: &MoveSession, error: String) {
         ),
         Err(_) => "needs_action",
     };
-    let transient_retry = error.starts_with("transient:") || error.contains(": transient:");
+    let transient_retry = is_transient(&error);
     let journal_for_retry = phase.as_ref().ok().and_then(|journal| journal.as_ref());
-    let error = if status == "outcome_unknown" {
-        format!(
-            "outcome_unknown: {error}. A remote mutation may have committed; its recovery record was retained."
-        )
-    } else {
-        error
+    let error = match status {
+        "outcome_unknown" => unknown_outcome_message(&error),
+        "needs_action" if error.starts_with("cancelled:") => CANCELLED_TOO_LATE.into(),
+        _ => error,
     };
     if transient_retry {
         let phase_name = journal_for_retry
@@ -748,7 +895,10 @@ pub(crate) async fn spawn_move_task(
                     let _ = db::move_sessions::clear_move_task_retry(&session.id).await;
                     update_move_status_with_progress(&app, &session.id, "success", 100, None).await
                 }
-                Err(error) => report_failure(&app, &session, error).await,
+                Err(error) => {
+                    let error = heed_controls(error, &cancelled, &paused);
+                    report_failure(&app, &session, error).await
+                }
             }
         }
         Ok(None) => {
@@ -758,6 +908,7 @@ pub(crate) async fn spawn_move_task(
         }
         Err(error) => {
             error!("move_failed: {} error={}", task_id, error);
+            let error = heed_controls(error, &cancelled, &paused);
             report_failure(&app, &session, error).await;
         }
     }
@@ -1013,35 +1164,43 @@ pub(crate) async fn get_pending_sessions_to_start(
 
 #[cfg(test)]
 mod recovery_tests {
-    use super::recovery_failure_status;
+    use super::*;
+
+    #[test]
+    fn a_move_that_was_stopped_while_it_failed_is_not_tried_again() {
+        let [off, on] = [false, true].map(AtomicBool::new);
+        for busy in [
+            "transient: HTTP 409",
+            "outcome_unknown: transient: HTTP 503",
+        ] {
+            let error = |cancelled, paused| heed_controls(busy.into(), cancelled, paused);
+            assert_eq!(error(&off, &off), busy);
+            assert!(error(&on, &off).starts_with("cancelled:"));
+            assert!(error(&off, &on).starts_with("paused:"));
+        }
+        // What is not tried again anyway keeps its reason.
+        let conflict = "conflict: Destination exists";
+        assert_eq!(heed_controls(conflict.into(), &on, &on), conflict);
+    }
+
     #[test]
     fn cancellation_does_not_turn_an_unknown_commit_into_a_finished_task() {
-        for phase in ["outcome_unknown", "delete_unknown"] {
-            assert_eq!(
-                recovery_failure_status("cancelled: Move cancelled", Some(phase)),
-                "outcome_unknown"
-            );
-            assert_eq!(
-                recovery_failure_status("paused: Move paused", Some(phase)),
-                "outcome_unknown"
-            );
+        for (phase, cancelled, failed) in [
+            ("transferring", "cancelled", "error"),
+            ("outcome_unknown", "needs_action", "outcome_unknown"),
+            ("copied", "needs_action", "needs_action"),
+            ("delete_pending", "needs_action", "needs_action"),
+            ("delete_unknown", "needs_action", "outcome_unknown"),
+        ] {
+            for (error, status) in [
+                ("cancelled: Move cancelled", cancelled),
+                ("paused: Move paused", "paused"),
+                ("Cannot persist deletion", failed),
+                ("conflict: Source changed", "conflict"),
+            ] {
+                assert_eq!(recovery_failure_status(error, Some(phase)), status);
+            }
         }
-        assert_eq!(
-            recovery_failure_status("cancelled: Move cancelled", Some("transferring")),
-            "cancelled"
-        );
-        assert_eq!(
-            recovery_failure_status("Cannot persist deletion", Some("delete_pending")),
-            "needs_action"
-        );
-        assert_eq!(
-            recovery_failure_status("cancelled: Move cancelled", Some("copied")),
-            "needs_action"
-        );
-        assert_eq!(
-            recovery_failure_status("cancelled: Move cancelled", Some("delete_pending")),
-            "delete_pending"
-        );
     }
 
     #[test]
@@ -1157,7 +1316,7 @@ mod recovery_tests {
     }
 
     #[tokio::test]
-    async fn legacy_transferring_multipart_verifies_bytes_before_adopting_destination() {
+    async fn a_transferring_move_verifies_bytes_before_adopting_its_destination() {
         use super::*;
         use crate::move_transfer::stream::tests::{fixture_config, journal_fixture, test_db_guard};
         use crate::test_s3::{serve, Response};
@@ -1201,34 +1360,27 @@ mod recovery_tests {
             })
             .await;
             let config = fixture_config(&fixture.endpoint);
-            let (identity, head) =
-                crate::move_transfer::planner::head_identity(&config, &session.dest_key)
-                    .await
-                    .unwrap()
-                    .unwrap();
-            let result = reconcile_legacy_multipart(
+            let result = find_own_copy(
                 &config,
                 &config,
                 &session,
                 &mut journal,
-                identity,
-                &head,
                 &AtomicBool::new(false),
                 &AtomicBool::new(false),
             )
             .await;
             if !our_marker {
-                assert!(!result.unwrap());
+                assert_eq!(result, Ok(Some(false)));
                 assert_eq!(journal.stage, "transferring");
                 assert_eq!(fixture.requests.lock().unwrap().len(), 1);
             } else if changed {
                 assert!(result.unwrap_err().starts_with("conflict:"));
                 assert_eq!(
                     get_move_journal(&session.id).await.unwrap().unwrap().stage,
-                    "transferring"
+                    "outcome_unknown"
                 );
             } else {
-                assert!(result.unwrap());
+                assert_eq!(result, Ok(Some(true)));
                 assert_eq!(
                     get_move_journal(&session.id).await.unwrap().unwrap().stage,
                     "copied"
@@ -1239,7 +1391,7 @@ mod recovery_tests {
                 .lock()
                 .unwrap()
                 .iter()
-                .all(|request| matches!(request.method.as_str(), "GET" | "HEAD")));
+                .all(|request| !matches!(request.method.as_str(), "PUT" | "POST")));
         }
     }
 

@@ -5,11 +5,11 @@ use crate::commands::upload_cache::{
     update_cache_after_upload, update_cache_after_write, CacheEventSink,
 };
 use crate::db::cache_scope::{existing_write_scope, in_optional_scope};
-use crate::db::move_sessions::{get_move_journal, save_move_journal, SourceIdentity};
+use crate::db::move_sessions::{get_move_journal, save_move_journal, MoveJournal};
 use crate::db::MoveSession;
 use aws_sdk_s3::error::ProvideErrorMetadata;
 use chrono::Utc;
-use log::info;
+use log::{info, warn};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc,
@@ -17,27 +17,9 @@ use std::sync::{
 use tauri::AppHandle;
 
 use super::config::MoveConfig;
-use super::planner::{
-    head_identity_checked, native_aws, storage_error, verified_destination, TRANSFER_MARKER,
-};
-
-#[derive(Debug, PartialEq, Eq)]
-enum DeleteGuard<'a> {
-    Version(&'a str),
-    Etag(&'a str),
-    Unverified,
-}
-
-fn delete_guard<'a>(config: &MoveConfig, source: &'a SourceIdentity) -> DeleteGuard<'a> {
-    if let Some(version) = source.version_id.as_deref() {
-        return DeleteGuard::Version(version);
-    }
-    if native_aws(config) {
-        DeleteGuard::Etag(&source.etag)
-    } else {
-        DeleteGuard::Unverified
-    }
-}
+use super::planner::{head_identity_checked, storage_error, verified_destination, TRANSFER_MARKER};
+use crate::providers::conditional::Condition;
+use crate::providers::s3_client::describe_s3_error;
 
 fn check_control(cancelled: &AtomicBool, paused: &AtomicBool) -> Result<(), String> {
     if cancelled.load(Ordering::SeqCst) {
@@ -94,10 +76,70 @@ async fn forget_source(
     in_optional_scope(scope, queued).await;
 }
 
-/// Resume only source deletion after checking the durable destination receipt.
-/// There is no unconditional DELETE fallback for an unverified provider.
+/// Delete the source of a finished copy and forget its cached row.
 pub(crate) async fn run_delete_original(
     app: &AppHandle,
+    session: &MoveSession,
+    source_config: &MoveConfig,
+    dest_config: &MoveConfig,
+    cancelled: &Arc<AtomicBool>,
+    paused: &Arc<AtomicBool>,
+) -> Result<(), String> {
+    delete_source(session, source_config, dest_config, cancelled, paused).await?;
+    forget_source(app.clone(), session, source_config).await;
+    Ok(())
+}
+
+/// The last look before the source of a finished copy is deleted: whether it is
+/// still there. Fails if the copy is not in place, or if something else is at the
+/// source key: that was written after the copy and has to stay.
+async fn source_is_left(
+    session: &MoveSession,
+    source_config: &MoveConfig,
+    dest_config: &MoveConfig,
+    journal: &MoveJournal,
+    cancelled: &AtomicBool,
+    paused: &AtomicBool,
+) -> Result<bool, String> {
+    // The source comes last. What another client writes from here on is lost if
+    // the storage does not check the ETag.
+    let (copy, source) = super::stream::protocol::interruptible(cancelled, paused, async {
+        let copy = head_identity_checked(dest_config, &session.dest_key, cancelled, paused).await?;
+        let source =
+            head_identity_checked(source_config, &session.source_key, cancelled, paused).await?;
+        Ok::<_, String>((copy, source))
+    })
+    .await??;
+    let Some((source, _)) = source else {
+        return Ok(false);
+    };
+    let (copy, head) = copy.ok_or("conflict: Verified destination disappeared; source retained")?;
+    verified_destination(
+        journal,
+        &copy,
+        head.metadata()
+            .and_then(|m| m.get(TRANSFER_MARKER))
+            .map(String::as_str),
+    )?;
+    if source != journal.source {
+        return Err(
+            "conflict: Source changed after copying; the current source has been retained".into(),
+        );
+    }
+    Ok(true)
+}
+
+/// Resume only source deletion after checking the durable destination receipt.
+///
+/// The storage checks that it deletes the copied object where it can. R2 and
+/// MinIO cannot: they delete whatever is at the key. The source is therefore
+/// looked at right before the request, so that only a write within that one round
+/// trip could be lost, or one that a request without an answer overtakes.
+///
+/// The request names no version. In a bucket that keeps versions it therefore
+/// hides the file and keeps its history; deleting a version is for good and
+/// brings back the one before it.
+pub(super) async fn delete_source(
     session: &MoveSession,
     source_config: &MoveConfig,
     dest_config: &MoveConfig,
@@ -109,126 +151,88 @@ pub(crate) async fn run_delete_original(
         .await
         .map_err(|e| e.to_string())?
         .ok_or("Missing move journal; source retained")?;
+    // Asked before the last look, because the answer can take a minute. Without
+    // one the request names the object it is meant for: that can only help.
+    let checked = source_config
+        .supports_condition(Condition::DeleteMatch)
+        .await
+        .unwrap_or_else(|error| {
+            warn!("move_capability_probe_failed: {} {}", session.id, error);
+            true
+        });
+    check_control(cancelled, paused)?;
+    let client = source_config.client().await?;
+    let request = client
+        .delete_object()
+        .bucket(source_config.bucket())
+        .key(&session.source_key)
+        .set_if_match(checked.then(|| journal.source.etag.clone()));
+    let now = || chrono::Utc::now().timestamp_millis();
     journal
         .metrics
         .verification_started_at_ms
-        .get_or_insert_with(|| chrono::Utc::now().timestamp_millis());
+        .get_or_insert_with(now);
+    journal.stage = "delete_unknown".into();
     save_move_journal(&journal)
         .await
-        .map_err(|e| format!("Cannot persist verification metrics: {e}"))?;
-    let (destination, head) = super::stream::protocol::interruptible(
-        cancelled,
-        paused,
-        head_identity_checked(dest_config, &session.dest_key, cancelled, paused),
-    )
-    .await??
-    .ok_or("conflict: Verified destination disappeared; source retained")?;
-    verified_destination(
+        .map_err(|e| format!("Cannot persist deletion intent: {e}"))?;
+    let left = source_is_left(
+        session,
+        source_config,
+        dest_config,
         &journal,
-        &destination,
-        head.metadata()
-            .and_then(|m| m.get(TRANSFER_MARKER))
-            .map(String::as_str),
-    )?;
-    let source = super::stream::protocol::interruptible(
         cancelled,
         paused,
-        head_identity_checked(source_config, &session.source_key, cancelled, paused),
     )
-    .await??;
-    journal.metrics.verification_completed_at_ms = Some(chrono::Utc::now().timestamp_millis());
-    if let Some((identity, _)) = source {
-        if identity != journal.source {
-            return Err(
-                "conflict: Source changed after copying; the current source has been retained"
-                    .into(),
-            );
+    .await;
+    journal.metrics.verification_completed_at_ms = Some(now());
+    match left {
+        Ok(true) => {}
+        Ok(false) => return finish_deletion(&mut journal).await,
+        Err(error) => {
+            // Nothing was sent, so there is no unknown outcome to reconcile.
+            journal.stage = "delete_pending".into();
+            save_move_journal(&journal)
+                .await
+                .map_err(|e| e.to_string())?;
+            return Err(error);
         }
-        journal
-            .metrics
-            .delete_started_at_ms
-            .get_or_insert_with(|| chrono::Utc::now().timestamp_millis());
+    }
+    journal.metrics.delete_started_at_ms.get_or_insert_with(now);
+    if let Err(error) =
+        super::stream::protocol::interruptible(cancelled, paused, request.send()).await?
+    {
+        let reason = storage_error(
+            "DeleteObject",
+            error.as_service_error().and_then(|e| e.code()),
+            error.raw_response().map(|r| r.status().as_u16()),
+            describe_s3_error(&error),
+            true,
+        );
+        if reason.starts_with("outcome_unknown:") {
+            return Err(reason);
+        }
         journal.stage = "delete_pending".into();
         save_move_journal(&journal)
             .await
-            .map_err(|e| format!("Cannot persist pending deletion: {e}"))?;
-        let mut guard = delete_guard(source_config, &journal.source);
-        if guard == DeleteGuard::Unverified
-            && source_config
-                .supports_condition(crate::providers::conditional::Condition::DeleteMatch)
-                .await?
-        {
-            guard = DeleteGuard::Etag(&journal.source.etag);
-        }
-        if guard == DeleteGuard::Unverified {
-            return Err("needs_action: Copy verified and source retained: conditional deletion has not been verified for this provider. Remove the source separately after review.".into());
-        }
-        check_control(cancelled, paused)?;
-        let client = source_config.client().await?;
-        let request = client
-            .delete_object()
-            .bucket(source_config.bucket())
-            .key(&session.source_key);
-        let request = match guard {
-            DeleteGuard::Version(version) => request.version_id(version),
-            DeleteGuard::Etag(etag) => request.if_match(etag),
-            DeleteGuard::Unverified => unreachable!(),
-        };
-        journal.stage = "delete_unknown".into();
-        save_move_journal(&journal)
-            .await
-            .map_err(|e| format!("Cannot persist deletion intent: {e}"))?;
-        check_control(cancelled, paused)?;
-        if let Err(error) =
-            super::stream::protocol::interruptible(cancelled, paused, request.send()).await?
-        {
-            let reason = storage_error(
-                "DeleteObject",
-                error.as_service_error().and_then(|e| e.code()),
-                error.raw_response().map(|r| r.status().as_u16()),
-                &error,
-                true,
-            );
-            if reason.starts_with("outcome_unknown:") {
-                return Err(reason);
-            }
-            journal.stage = "delete_pending".into();
-            save_move_journal(&journal)
-                .await
-                .map_err(|e| e.to_string())?;
-            return Err(
-                if reason.starts_with("needs_auth:") || reason.starts_with("conflict:") {
-                    reason
-                } else {
-                    format!("delete_pending: {reason}")
-                },
-            );
-        }
-        // Deleting a pinned version must never delete another version that
-        // became current. Exposing an older version is visible to the user.
-        if journal.source.version_id.is_some()
-            && super::stream::protocol::interruptible(
-                cancelled,
-                paused,
-                head_identity_checked(source_config, &session.source_key, cancelled, paused),
-            )
-            .await??
-            .is_some()
-        {
-            journal.stage = "delete_pending".into();
-            save_move_journal(&journal)
-                .await
-                .map_err(|e| e.to_string())?;
-            return Err("needs_action: Copied source version was removed; a different version remains at the source key and has been retained".into());
-        }
+            .map_err(|e| e.to_string())?;
+        return Err(
+            if reason.starts_with("needs_auth:") || reason.starts_with("conflict:") {
+                reason
+            } else {
+                format!("delete_pending: {reason}")
+            },
+        );
     }
+    finish_deletion(&mut journal).await
+}
+
+async fn finish_deletion(journal: &mut MoveJournal) -> Result<(), String> {
     journal.metrics.delete_completed_at_ms = Some(chrono::Utc::now().timestamp_millis());
     journal.stage = "complete".into();
-    save_move_journal(&journal)
+    save_move_journal(journal)
         .await
-        .map_err(|e| format!("Cannot persist completed deletion: {e}"))?;
-    forget_source(app.clone(), session, source_config).await;
-    Ok(())
+        .map_err(|e| format!("Cannot persist completed deletion: {e}"))
 }
 
 #[cfg(test)]
@@ -347,28 +351,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn unversioned_custom_provider_cannot_fall_back_to_unconditional_delete() {
-        let config = MoveConfig::R2(crate::r2::R2Config {
-            account_id: "account".into(),
-            bucket: "bucket".into(),
-            access_key_id: "key".into(),
-            secret_access_key: "secret".into(),
-        });
-        let mut identity = SourceIdentity {
-            size: 1,
-            etag: "etag".into(),
-            version_id: None,
-        };
-        assert_eq!(delete_guard(&config, &identity), DeleteGuard::Unverified);
-        identity.version_id = Some("immutable-version".into());
-        assert_eq!(
-            delete_guard(&config, &identity),
-            DeleteGuard::Version("immutable-version")
-        );
-    }
-    #[test]
-    fn native_aws_deletion_is_conditional() {
+    #[tokio::test]
+    async fn aws_is_trusted_to_check_what_it_deletes() {
         let config = MoveConfig::Aws(crate::providers::aws::AwsConfig {
             bucket: "bucket".into(),
             access_key_id: "key".into(),
@@ -378,11 +362,7 @@ mod tests {
             endpoint_host: None,
             force_path_style: false,
         });
-        let identity = SourceIdentity {
-            size: 1,
-            etag: "etag".into(),
-            version_id: None,
-        };
-        assert_eq!(delete_guard(&config, &identity), DeleteGuard::Etag("etag"));
+        let checked = config.supports_condition(Condition::DeleteMatch).await;
+        assert!(checked.unwrap());
     }
 }

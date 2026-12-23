@@ -33,6 +33,14 @@ impl MoveConfig {
         }
     }
 
+    pub(crate) fn access_key_id(&self) -> &str {
+        match self {
+            Self::R2(cfg) => &cfg.access_key_id,
+            Self::Aws(cfg) => &cfg.access_key_id,
+            Self::Minio(cfg) | Self::Rustfs(cfg) => &cfg.access_key_id,
+        }
+    }
+
     pub(crate) fn capability_scope(&self) -> Result<String, String> {
         use sha2::{Digest, Sha256};
         let (key, secret) = match self {

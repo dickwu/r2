@@ -767,6 +767,8 @@
     "clearedFinishedPartial": "Cleared finished moves ({{failed}} source queue(s) failed)",
     "clearAllFailed": "Failed to clear all moves",
     "clearedPartial": "Cleared moves ({{failed}} source queue(s) failed)",
+    "clearedKept_one": "{{count}} move was kept because its copy may already exist. Resume it, or delete it in the list.",
+    "clearedKept_other": "{{count}} moves were kept because their copies may already exist. Resume them, or delete them in the list.",
     "clearAllTitle": "Clear all moves",
     "clearAllDesc": "Are you sure you want to clear all move tasks?",
     "recovery": {

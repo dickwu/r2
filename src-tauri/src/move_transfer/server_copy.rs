@@ -1,6 +1,7 @@
 //! Conditional server-side copy with part-level recovery for verified S3 endpoints.
 use super::config::MoveConfig;
 use super::planner::{encoded_copy_source, storage_error, TransferPlan, TRANSFER_MARKER};
+use super::stream::{copy_timeout, copy_timeouts, protocol::interruptible};
 use crate::db::{
     self,
     move_sessions::{save_move_journal, MoveJournal, SourceIdentity},
@@ -10,6 +11,7 @@ use crate::providers::multipart::{complete_receipts, PartReceipt, PartReconciler
 use crate::providers::operation::{
     execute as execute_operation, AttemptError, OperationContext, OperationKind,
 };
+use crate::providers::s3_client::{describe_s3_error, StorageErrorClass};
 use aws_sdk_s3::{
     error::ProvideErrorMetadata,
     types::{CompletedMultipartUpload, CompletedPart, MetadataDirective},
@@ -18,7 +20,6 @@ use futures_util::{stream, StreamExt};
 use log::info;
 use std::{
     collections::HashSet,
-    future::Future,
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc,
@@ -28,13 +29,8 @@ use std::{
 use tauri::{AppHandle, Emitter};
 
 const SERVER_COPY_PART_CONCURRENCY: usize = 4;
-/// The SDK's own per-operation timeout (providers/s3_client.rs). A single
-/// CopyObject, CreateMultipartUpload or Complete may legitimately run that long
-/// server-side; cutting it shorter only manufactures `outcome_unknown`.
-const SERVER_COPY_MUTATION_BUDGET: Duration = Duration::from_secs(120);
-/// Replayable part copies and ListParts pages: room for every executor attempt
-/// at the SDK's per-attempt timeout. The mount's rename part copies use it too.
-pub(crate) const SERVER_COPY_OPERATION_BUDGET: Duration = Duration::from_secs(3 * 120);
+/// How often a part copy or a page of ListParts, which can be repeated, is tried.
+const ATTEMPTS: u32 = 3;
 
 fn check_control(cancelled: &AtomicBool, paused: &AtomicBool) -> Result<(), String> {
     if cancelled.load(Ordering::SeqCst) {
@@ -51,6 +47,7 @@ fn operation_context<'a>(
     endpoint: &'a str,
     scope: &'a str,
     identity: &'a str,
+    attempt: Duration,
     cancelled: &'a AtomicBool,
     paused: &'a AtomicBool,
 ) -> OperationContext<'a> {
@@ -59,42 +56,15 @@ fn operation_context<'a>(
         endpoint,
         scope,
         identity,
-        tokio::time::Instant::now() + SERVER_COPY_OPERATION_BUDGET,
+        tokio::time::Instant::now() + attempt * ATTEMPTS,
         cancelled,
     )
     .with_pause(paused)
-    .with_max_attempts(3)
+    .with_max_attempts(ATTEMPTS)
 }
 
 fn operation_scope(account_id: &str, bucket: &str) -> String {
     format!("{account_id}:{bucket}")
-}
-
-async fn await_unknown_mutation<T, E>(
-    operation: &str,
-    cancelled: &AtomicBool,
-    paused: &AtomicBool,
-    future: impl Future<Output = Result<T, E>>,
-) -> Result<Result<T, E>, String> {
-    tokio::pin!(future);
-    let timeout = tokio::time::sleep(SERVER_COPY_MUTATION_BUDGET);
-    tokio::pin!(timeout);
-    loop {
-        tokio::select! {
-            result = &mut future => return Ok(result),
-            _ = &mut timeout => {
-                return Err(format!("outcome_unknown: {operation} did not finish before the mutation deadline; reconcile destination before retry"));
-            }
-            _ = tokio::time::sleep(Duration::from_millis(100)) => {
-                if cancelled.load(Ordering::SeqCst) {
-                    return Err(format!("outcome_unknown: {operation} was cancelled after dispatch; reconcile destination before retry"));
-                }
-                if paused.load(Ordering::SeqCst) {
-                    return Err(format!("outcome_unknown: {operation} was paused after dispatch; reconcile destination before retry"));
-                }
-            }
-        }
-    }
 }
 
 struct PartCopyJob<'a> {
@@ -126,6 +96,7 @@ async fn copy_part(job: PartCopyJob<'_>) -> Result<(i32, String, i64), String> {
         job.endpoint,
         job.scope,
         &identity,
+        copy_timeout(size as u64),
         job.cancelled,
         job.paused,
     );
@@ -139,6 +110,8 @@ async fn copy_part(job: PartCopyJob<'_>) -> Result<(i32, String, i64), String> {
             .copy_source(job.source)
             .copy_source_if_match(job.source_etag)
             .copy_source_range(format!("bytes={start}-{end}"))
+            .customize()
+            .config_override(copy_timeouts(size as u64))
             .send()
             .await
             .map_err(|error| AttemptError::from_sdk(&error))
@@ -207,30 +180,19 @@ pub(crate) async fn copy(
             .set_content_encoding(source_head.content_encoding().map(str::to_string))
             .set_content_language(source_head.content_language().map(str::to_string))
             .set_expires(source_head.expires().cloned());
-        check_control(cancelled, paused)?;
+        let timeouts = copy_timeouts(journal.source.size);
         let response = if matches!(dest, MoveConfig::R2(_)) {
-            await_unknown_mutation(
-                "CopyObject",
-                cancelled,
-                paused,
+            let request = request.customize().config_override(timeouts);
+            let request = request.mutate_request(|request| {
                 request
-                    .customize()
-                    .mutate_request(|request| {
-                        request
-                            .headers_mut()
-                            .insert("cf-copy-destination-if-none-match", "*");
-                    })
-                    .send(),
-            )
-            .await?
+                    .headers_mut()
+                    .insert("cf-copy-destination-if-none-match", "*");
+            });
+            interruptible(cancelled, paused, request.send()).await?
         } else {
-            await_unknown_mutation(
-                "CopyObject",
-                cancelled,
-                paused,
-                request.if_none_match("*").send(),
-            )
-            .await?
+            let request = request.if_none_match("*").customize();
+            let request = request.config_override(timeouts);
+            interruptible(cancelled, paused, request.send()).await?
         };
         match response {
             Ok(response) => {
@@ -255,7 +217,7 @@ pub(crate) async fn copy(
                     "CopyObject",
                     error.as_service_error().and_then(|e| e.code()),
                     error.raw_response().map(|r| r.status().as_u16()),
-                    &error,
+                    describe_s3_error(&error),
                     true,
                 );
                 if !reason.starts_with("outcome_unknown:") {
@@ -278,9 +240,7 @@ pub(crate) async fn copy(
     let upload_id = if let Some((id, _)) = persisted {
         id
     } else {
-        check_control(cancelled, paused)?;
-        let response = await_unknown_mutation(
-            "CreateMultipartUpload",
+        let response = interruptible(
             cancelled,
             paused,
             client
@@ -302,7 +262,7 @@ pub(crate) async fn copy(
                 "CreateMultipartUpload",
                 e.as_service_error().and_then(|e| e.code()),
                 e.raw_response().map(|r| r.status().as_u16()),
-                &e,
+                describe_s3_error(&e),
                 false,
             )
         })?;
@@ -349,6 +309,7 @@ pub(crate) async fn copy(
             &operation_endpoint,
             &operation_scope,
             &identity,
+            copy_timeout(0),
             cancelled,
             paused,
         );
@@ -363,8 +324,20 @@ pub(crate) async fn copy(
                 .await
                 .map_err(|error| AttemptError::from_sdk(&error))
         })
-        .await
-        .map_err(|error| super::planner::operation_error("ListParts", error))?;
+        .await;
+        let page = match page {
+            Err(error) if error.class() == StorageErrorClass::NotFound => {
+                // It expired, or somebody has aborted it.
+                db::move_sessions::reset_missing_move_upload(&upload_id, journal)
+                    .await
+                    .map_err(|e| format!("Cannot reset expired multipart upload: {e}"))?;
+                return Err(
+                    "transient: The multipart upload expired. The next attempt starts a new one."
+                        .into(),
+                );
+            }
+            page => page.map_err(|e| super::planner::operation_error("ListParts", e))?,
+        };
         for part in page.parts() {
             reconciler.accept(PartReceipt {
                 number: part.part_number().ok_or("Missing copied part number")?,
@@ -511,9 +484,7 @@ pub(crate) async fn copy(
                 .build()
         })
         .collect();
-    check_control(cancelled, paused)?;
-    let complete_response = await_unknown_mutation(
-        "CompleteMultipartUpload",
+    let complete_response = interruptible(
         cancelled,
         paused,
         client
@@ -527,6 +498,8 @@ pub(crate) async fn copy(
                     .set_parts(Some(parts))
                     .build(),
             )
+            .customize()
+            .config_override(copy_timeouts(journal.source.size))
             .send(),
     )
     .await?;
@@ -549,12 +522,17 @@ pub(crate) async fn copy(
                 "CompleteMultipartUpload",
                 error.as_service_error().and_then(|e| e.code()),
                 error.raw_response().map(|r| r.status().as_u16()),
-                &error,
+                describe_s3_error(&error),
                 true,
             );
             if !reason.starts_with("outcome_unknown:") && !reason.starts_with("not_found:") {
                 journal.stage = "transferring".into();
                 save(journal).await?;
+            }
+            if error.raw_response().map(|r| r.status().as_u16()) == Some(409) {
+                // Another write of the destination came in between. AWS wants a
+                // new upload then.
+                super::worker::start_over(session, dest).await?;
             }
             Err(reason)
         }
@@ -839,7 +817,7 @@ mod tests {
         .await
         .unwrap_err();
 
-        assert!(error.starts_with("outcome_unknown:"));
+        assert!(error.starts_with("cancelled:"));
         let saved = db::move_sessions::get_move_journal(&session.id)
             .await
             .unwrap()

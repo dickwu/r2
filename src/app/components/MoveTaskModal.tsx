@@ -462,6 +462,14 @@ export default function MoveTaskModal({ storageConfig }: MoveTaskModalProps) {
       if (failedCount > 0) {
         message.warning(t('moves.clearedPartial', { failed: failedCount }));
       }
+
+      const kept = results.reduce(
+        (sum, result) => sum + (result.status === 'fulfilled' ? result.value : 0),
+        0
+      );
+      if (kept > 0) {
+        message.warning(t('moves.clearedKept', { count: kept }));
+      }
     } catch (e) {
       console.error('Failed to clear all moves:', e);
       message.error(t('moves.clearAllFailed'));

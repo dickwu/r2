@@ -1,8 +1,7 @@
 //! Resumable large NFS rename copies; relay bodies share Move's byte budget.
 use super::*;
-use crate::move_transfer::server_copy::SERVER_COPY_OPERATION_BUDGET;
 use crate::move_transfer::stream::{
-    data_timeouts,
+    copy_timeout, data_timeouts,
     protocol::{attempt_timeout, operation_budget, Payload, RelayBudget, MAX_ATTEMPTS},
     shared_http_client, MultipartPlan,
 };
@@ -440,7 +439,7 @@ impl S3NfsFs {
             OperationKind::UploadPartCopy,
             &scope,
             &identity,
-            SERVER_COPY_OPERATION_BUDGET,
+            copy_timeout(length) * 3,
         );
         let etag = execute_storage_operation(&context, || {
             let request = request.clone();

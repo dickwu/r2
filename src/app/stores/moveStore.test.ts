@@ -51,6 +51,24 @@ test('durable move recovery statuses are preserved and never cleared as complete
   useMoveStore.getState().clearAllTasks();
 });
 
+test('clearing all moves of a bucket keeps those whose copy may exist, and other buckets', () => {
+  useMoveStore.getState().loadFromDatabase([
+    { ...session, id: 'copied', status: 'paused' },
+    { ...session, id: 'not-started', status: 'paused' },
+    { ...session, id: 'other-bucket', source_bucket: 'other' },
+    { ...session, id: 'other-account', source_account_id: 'other' },
+  ]);
+  useMoveStore.getState().handleAllCleared({
+    operation: 'clear_all',
+    source_bucket: session.source_bucket,
+    source_account_id: session.source_account_id,
+    kept: ['copied'],
+  });
+  const left = useMoveStore.getState().tasks.map((task) => task.id);
+  expect(left.sort()).toEqual(['copied', 'other-account', 'other-bucket']);
+  useMoveStore.getState().clearAllTasks();
+});
+
 describe('move failures reach the failure modal on the way into the terminal error only', () => {
   const RECOVERY_STATUSES = [
     'delete_pending',
