@@ -19,6 +19,12 @@ const TIP_EMOJI: Record<(typeof TIP_PRODUCT_IDS)[number], string> = {
   'com.lifefarmer.r2.tip.large': '🎁',
 };
 
+/**
+ * Optional "Buy me a coffee" tips. Hidden for the 1.0 App Store submission, which
+ * ships without in-app purchases; set to true to offer the tips again.
+ */
+export const TIPS_ENABLED = false;
+
 const OPEN_SOURCE_URL = 'https://r2.lifefarmer.ca';
 const GITHUB_URL = 'https://github.com/dickwu/r2';
 
@@ -62,6 +68,8 @@ export default function SettingsSupportPanel() {
   }, []);
 
   useEffect(() => {
+    // Hidden tips must not query StoreKit for products.
+    if (!TIPS_ENABLED) return;
     const timer = setTimeout(() => void loadProducts(), 0);
     return () => clearTimeout(timer);
   }, [loadProducts]);
@@ -127,61 +135,63 @@ export default function SettingsSupportPanel() {
         </div>
       </section>
 
-      <section className="settings-section">
-        <div className="settings-section-head">
-          <div>
-            <h3>
-              <CoffeeOutlined style={{ marginRight: 6 }} />
-              {t('support.tip.title')}
-            </h3>
-            <p>{t('support.tip.desc')}</p>
+      {TIPS_ENABLED && (
+        <section className="settings-section">
+          <div className="settings-section-head">
+            <div>
+              <h3>
+                <CoffeeOutlined style={{ marginRight: 6 }} />
+                {t('support.tip.title')}
+              </h3>
+              <p>{t('support.tip.desc')}</p>
+            </div>
           </div>
-        </div>
 
-        {thanked && (
-          <output className="mas-tip-thanks">
-            <HeartFilled /> {t('support.tip.thanks')}
-          </output>
-        )}
+          {thanked && (
+            <output className="mas-tip-thanks">
+              <HeartFilled /> {t('support.tip.thanks')}
+            </output>
+          )}
 
-        {loadState === 'loading' && <p className="mas-tip-status">{t('support.tip.loading')}</p>}
+          {loadState === 'loading' && <p className="mas-tip-status">{t('support.tip.loading')}</p>}
 
-        {loadState === 'unavailable' && (
-          <div className="mas-tip-status">
-            <span>{t('support.tip.unavailable')}</span>
-            <Button size="small" onClick={retryLoad}>
-              {t('support.tip.retry')}
-            </Button>
-          </div>
-        )}
+          {loadState === 'unavailable' && (
+            <div className="mas-tip-status">
+              <span>{t('support.tip.unavailable')}</span>
+              <Button size="small" onClick={retryLoad}>
+                {t('support.tip.retry')}
+              </Button>
+            </div>
+          )}
 
-        {loadState === 'ready' && (
-          <div className="mas-tip-grid">
-            {products.map((p) => (
-              <button
-                key={p.productId}
-                type="button"
-                className="mas-tip-card"
-                disabled={buying !== null}
-                aria-busy={buying === p.productId}
-                onClick={() => void buy(p.productId)}
-              >
-                <span className="mas-tip-emoji" aria-hidden="true">
-                  {TIP_EMOJI[p.productId as keyof typeof TIP_EMOJI] ?? '☕'}
-                </span>
-                <span className="mas-tip-name">{p.title}</span>
-                <span className="mas-tip-desc">{p.description}</span>
-                <span className="mas-tip-price">
-                  {buying === p.productId
-                    ? t('support.tip.buying')
-                    : (p.formattedPrice ?? t('support.tip.buy'))}
-                </span>
-              </button>
-            ))}
-          </div>
-        )}
-        <p className="mas-tip-note">{t('support.tip.note')}</p>
-      </section>
+          {loadState === 'ready' && (
+            <div className="mas-tip-grid">
+              {products.map((p) => (
+                <button
+                  key={p.productId}
+                  type="button"
+                  className="mas-tip-card"
+                  disabled={buying !== null}
+                  aria-busy={buying === p.productId}
+                  onClick={() => void buy(p.productId)}
+                >
+                  <span className="mas-tip-emoji" aria-hidden="true">
+                    {TIP_EMOJI[p.productId as keyof typeof TIP_EMOJI] ?? '☕'}
+                  </span>
+                  <span className="mas-tip-name">{p.title}</span>
+                  <span className="mas-tip-desc">{p.description}</span>
+                  <span className="mas-tip-price">
+                    {buying === p.productId
+                      ? t('support.tip.buying')
+                      : (p.formattedPrice ?? t('support.tip.buy'))}
+                  </span>
+                </button>
+              ))}
+            </div>
+          )}
+          <p className="mas-tip-note">{t('support.tip.note')}</p>
+        </section>
+      )}
     </div>
   );
 }

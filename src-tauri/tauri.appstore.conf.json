@@ -13,7 +13,7 @@
         "Resources/PrivacyInfo.xcprivacy": "./appstore/PrivacyInfo.xcprivacy"
       },
       "minimumSystemVersion": "13.0",
-      "bundleVersion": "1"
+      "bundleVersion": "2"
     }
   }
 }
