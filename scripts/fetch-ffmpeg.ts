@@ -108,7 +108,31 @@ function extract(archive: string, member: string, into: string): void {
   }
 }
 
+const UNIVERSAL_MACOS = 'universal-apple-darwin';
+const UNIVERSAL_MACOS_SLICES = ['aarch64-apple-darwin', 'x86_64-apple-darwin'];
+
+/**
+ * A universal macOS build needs one sidecar holding both architectures:
+ * fetch each slice and join them with lipo.
+ */
+async function fetchUniversalMacSidecar(): Promise<void> {
+  for (const slice of UNIVERSAL_MACOS_SLICES) await fetchSidecar(slice);
+  const target = sidecarPath(UNIVERSAL_MACOS);
+  const stamp = `${target}.sha256`;
+  const slices = UNIVERSAL_MACOS_SLICES.map((slice) => sidecarPath(slice));
+  const expected = slices.map((slice) => readFileSync(`${slice}.sha256`, 'utf8').trim()).join('+');
+  if (existsSync(target) && existsSync(stamp) && readFileSync(stamp, 'utf8').trim() === expected) {
+    console.log(`universal ffmpeg for ${UNIVERSAL_MACOS} is up to date`);
+    return;
+  }
+  execFileSync('lipo', ['-create', '-output', target, ...slices], { stdio: 'inherit' });
+  chmodSync(target, 0o755);
+  writeFileSync(stamp, `${expected}\n`);
+  console.log(`ffmpeg universal -> ${target}`);
+}
+
 async function fetchSidecar(triple: string): Promise<void> {
+  if (triple === UNIVERSAL_MACOS) return fetchUniversalMacSidecar();
   const build = FFMPEG_BUILDS[triple];
   if (!build) {
     throw new Error(
