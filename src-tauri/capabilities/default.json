@@ -28,10 +28,10 @@
           "url": "https://api.cloudflare.com/*"
         },
         {
-          "url": "https://*"
+          "url": "https://*:*/*"
         },
         {
-          "url": "http://**"
+          "url": "http://*:*/*"
         }
       ]
     },
