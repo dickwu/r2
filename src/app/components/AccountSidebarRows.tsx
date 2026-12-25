@@ -41,63 +41,15 @@ interface BucketRowProps {
   active: boolean;
   size?: string | null;
   onClick: () => void;
-  contextMenu?: MenuProps['items'];
-  /** Set when the bucket is mounted locally — drives the marker and its tooltip. */
-  mountedPath?: string | null;
-  /** Makes the mounted marker a shortcut into Settings › Mounts. */
-  onOpenMounts?: () => void;
 }
 
-export function BucketRow({
-  bucketName,
-  active,
-  size,
-  onClick,
-  contextMenu,
-  mountedPath,
-  onOpenMounts,
-}: BucketRowProps) {
-  const { t } = useTranslation();
+export function BucketRow({ bucketName, active, size, onClick }: BucketRowProps) {
   return (
     <div className={['sb-bucket-row', active ? 'active' : ''].filter(Boolean).join(' ')}>
       <button type="button" className="hit-target" onClick={onClick} aria-label={bucketName} />
       <DatabaseOutlined className="sb-bucket-icon" style={{ fontSize: 12 }} />
       <span className="sb-bucket-name">{bucketName}</span>
-      {mountedPath ? (
-        onOpenMounts ? (
-          <Tooltip title={t('sidebar.mountedManage', { path: mountedPath })} placement="right">
-            <button
-              className="sb-bucket-mounted-btn"
-              onClick={(e) => {
-                e.stopPropagation();
-                onOpenMounts();
-              }}
-              aria-label={t('sidebar.mountedManageAria', { path: mountedPath })}
-            >
-              <span className="sb-bucket-mounted" />
-            </button>
-          </Tooltip>
-        ) : (
-          <Tooltip title={t('sidebar.mountedAt', { path: mountedPath })} placement="right">
-            <span className="sb-bucket-mounted">
-              <span className="sr-only">{t('sidebar.mountedAt', { path: mountedPath })}</span>
-            </span>
-          </Tooltip>
-        )
-      ) : null}
       {size ? <span className="sb-bucket-size">{size}</span> : null}
-      {contextMenu ? (
-        <Dropdown menu={{ items: contextMenu }} trigger={['click']}>
-          <button
-            className="sb-icon-btn"
-            onClick={(e) => e.stopPropagation()}
-            title={t('sidebar.bucketOptions')}
-            style={{ width: 20, height: 20, flexShrink: 0 }}
-          >
-            <MoreOutlined style={{ fontSize: 11 }} />
-          </button>
-        </Dropdown>
-      ) : null}
     </div>
   );
 }
@@ -111,9 +63,6 @@ interface R2AccountChildrenProps {
   search: string;
   onSelectBucket: (tokenId: number, bucketName: string) => void;
   getTokenContextMenu: (token: Token) => MenuProps['items'];
-  getBucketContextMenu: (token: Token, bucketName: string) => MenuProps['items'];
-  getMountedPath: (bucketName: string) => string | null;
-  onOpenMounts?: () => void;
 }
 
 export function R2AccountChildren({
@@ -123,9 +72,6 @@ export function R2AccountChildren({
   search,
   onSelectBucket,
   getTokenContextMenu,
-  getBucketContextMenu,
-  getMountedPath,
-  onOpenMounts,
 }: R2AccountChildrenProps) {
   const { t } = useTranslation();
   const tokens = accountData.tokens;
@@ -209,9 +155,6 @@ export function R2AccountChildren({
                   bucketName={bucket.name}
                   active={currentTokenId === token.id && currentBucket === bucket.name}
                   onClick={() => onSelectBucket(token.id, bucket.name)}
-                  contextMenu={getBucketContextMenu(token, bucket.name)}
-                  mountedPath={getMountedPath(bucket.name)}
-                  onOpenMounts={onOpenMounts}
                 />
               ))
             )}
@@ -232,9 +175,6 @@ interface NonR2AccountChildrenProps {
   isCurrentAccount: boolean;
   search: string;
   onSelectBucket: (bucketName: string) => void;
-  getBucketContextMenu: (bucketName: string) => MenuProps['items'];
-  getMountedPath: (bucketName: string) => string | null;
-  onOpenMounts?: () => void;
 }
 
 export function NonR2AccountChildren({
@@ -243,9 +183,6 @@ export function NonR2AccountChildren({
   isCurrentAccount,
   search,
   onSelectBucket,
-  getBucketContextMenu,
-  getMountedPath,
-  onOpenMounts,
 }: NonR2AccountChildrenProps) {
   const { t } = useTranslation();
   const buckets = (accountData.buckets as GenericBucket[]).filter((b) =>
@@ -274,9 +211,6 @@ export function NonR2AccountChildren({
           bucketName={bucket.name}
           active={isCurrentAccount && currentBucket === bucket.name}
           onClick={() => onSelectBucket(bucket.name)}
-          contextMenu={getBucketContextMenu(bucket.name)}
-          mountedPath={getMountedPath(bucket.name)}
-          onOpenMounts={onOpenMounts}
         />
       ))}
     </div>

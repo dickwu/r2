@@ -37,21 +37,12 @@
       "icons/icon.ico",
       "icons/icon.png"
     ],
-    "createUpdaterArtifacts": true,
+    "createUpdaterArtifacts": false,
     "externalBin": ["binaries/r2-ffmpeg"],
     "resources": {
       "licenses/FFMPEG-NOTICE.md": "licenses/FFMPEG-NOTICE.md",
       "licenses/GPL-3.0.txt": "licenses/GPL-3.0.txt",
       "licenses/LIBWEBP-NOTICE.md": "licenses/LIBWEBP-NOTICE.md"
-    }
-  },
-  "plugins": {
-    "updater": {
-      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDg2NzRBRTI4QjQ1MUQzNzIKUldSeTAxRzBLSzUwaGdmZHJNYmpYSkkvQmdQQjVicjBIZjdjRGhzUkd2MXE3ZVJNYnNCU25kemEK",
-      "endpoints": ["https://github.com/dickwu/r2/releases/latest/download/latest.json"],
-      "windows": {
-        "installMode": "quiet"
-      }
     }
   }
 }

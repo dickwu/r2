@@ -1077,7 +1077,8 @@
       "account": "アカウント",
       "mounts": "マウント",
       "storage": "ストレージ",
-      "shortcuts": "ショートカット"
+      "shortcuts": "ショートカット",
+      "support": "サポート"
     },
     "language": {
       "title": "言語",
@@ -1189,5 +1190,29 @@
     "showDetails": "詳細を表示",
     "hideDetails": "詳細を隠す",
     "dismissNotification": "通知を閉じる"
+  },
+  "support": {
+    "openSource": {
+      "title": "オープンソース版にはさらに多くの機能があります",
+      "desc": "この Mac App Store 版では、App Sandbox で許可されていない機能を除いています。無料のオープンソース版では次の機能も使えます：",
+      "featureMount": "NFS でバケットをローカルドライブとしてマウントし、Finder でファイルを編集",
+      "featureUpdates": "内蔵のアップデート確認とワンクリック更新",
+      "featurePlatforms": "Intel および Apple シリコンの Mac、Windows、Linux 向けビルド",
+      "download": "オープンソース版を入手",
+      "github": "GitHub で見る"
+    },
+    "tip": {
+      "title": "コーヒーをおごる",
+      "desc": "R2 Client は無料のオープンソースです。役に立ったら、任意のチップで開発を支援できます。",
+      "thanks": "コーヒーをありがとうございます！",
+      "pending": "チップは承認待ちです。ありがとうございます！",
+      "failed": "チップを完了できませんでした。請求は発生していません。",
+      "loading": "チップの選択肢を読み込み中…",
+      "unavailable": "現在、チップの選択肢を利用できません。",
+      "retry": "再試行",
+      "buy": "チップを送る",
+      "buying": "処理中…",
+      "note": "チップは任意で、機能がアンロックされることはありません。支払いは App Store が処理します。"
+    }
   }
 }

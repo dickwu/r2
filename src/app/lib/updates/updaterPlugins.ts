@@ -13,7 +13,7 @@ export type DownloadEvent =
   | { event: 'Progress'; data: { chunkLength: number } }
   | { event: 'Finished' };
 
-/** The parts of plugin-updater's `Update` the app uses. */
+/** The parts of an available update the app uses. */
 export interface AvailableUpdate {
   version: string;
   currentVersion?: string;
@@ -33,20 +33,9 @@ export interface UpdaterPlugins {
 
 const tauriPlugins: UpdaterPlugins = {
   getVersion: async () => (await import('@tauri-apps/api/app')).getVersion(),
-  check: async () => {
-    const { check } = await import('@tauri-apps/plugin-updater');
-    const update = await check();
-    if (!update) return null;
-    return {
-      version: update.version,
-      currentVersion: update.currentVersion,
-      date: update.date,
-      body: update.body,
-      downloadAndInstall: (onEvent) =>
-        update.downloadAndInstall(onEvent as Parameters<typeof update.downloadAndInstall>[0]),
-    };
-  },
-  relaunch: async () => (await import('@tauri-apps/plugin-process')).relaunch(),
+  // Mac App Store edition: no self-updater; the App Store delivers updates.
+  check: async () => null,
+  relaunch: async () => {},
   // plugin-http, not window.fetch: the webview origin is not allowed to read
   // r2.lifefarmer.ca without CORS in every build, and the http scope already allows https://*.
   fetch: async (url, init) => {

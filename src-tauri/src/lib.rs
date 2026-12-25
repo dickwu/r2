@@ -11,8 +11,8 @@ use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
 mod account;
 mod commands;
 mod db;
+mod disk_space;
 mod download;
-mod mount;
 mod move_transfer;
 mod providers;
 mod r2;
@@ -34,7 +34,7 @@ const APP_WEBSITE: &str = "https://github.com/dickwu/r2";
 
 fn show_about_dialog<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
     let about_message = format!(
-        "{}\n\nVersion: {}\nAuthor: {}\nLicense: {}\n{}",
+        "{}\n\nVersion: {}\nAuthor: {}\nLicense: {}\n{}\n\nMac App Store edition. The open-source edition at https://r2.lifefarmer.ca has more features, such as mounting buckets as local drives.",
         APP_DESCRIPTION, APP_VERSION, APP_AUTHOR, APP_LICENSE, APP_COPYRIGHT
     );
 
@@ -138,10 +138,9 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_os::init())
         .plugin(tauri_plugin_http::init())
-        .plugin(tauri_plugin_updater::Builder::new().build())
-        .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_fs::init());
+        .plugin(tauri_plugin_fs::init())
+        .plugin(tauri_plugin_iap::init());
 
     #[cfg(all(debug_assertions, feature = "connector"))]
     {
@@ -480,23 +479,8 @@ pub fn run() {
             move_transfer::commands::get_all_active_move_tasks,
             move_transfer::commands::clear_finished_moves,
             move_transfer::commands::clear_all_moves,
-            // Mount commands
-            commands::mount_bucket,
-            commands::unmount_bucket,
-            commands::list_mounts,
-            commands::list_mount_recoveries,
-            commands::export_mount_recovery,
-            commands::discard_mount_recovery,
-            commands::default_mount_path,
         ])
         .build(tauri::generate_context!())
         .expect("error while running tauri application")
-        .run(|app_handle, event| {
-            // Exit fires once, however the app is quit — tray Quit, the app
-            // menu, or simply closing the last window. Releasing the NFS mounts
-            // here keeps the OS from leaving dead mountpoints behind.
-            if let tauri::RunEvent::Exit = event {
-                mount::manager().unmount_all(app_handle);
-            }
-        });
+        .run(|_app_handle, _event| {});
 }

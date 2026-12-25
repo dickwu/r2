@@ -36,8 +36,6 @@
     "@tauri-apps/plugin-http": "^2.10.0",
     "@tauri-apps/plugin-opener": "^2.7.3",
     "@tauri-apps/plugin-os": "^2.4.0",
-    "@tauri-apps/plugin-process": "^2.4.0",
-    "@tauri-apps/plugin-updater": "^2.14.1",
     "@zumer/snapdom": "^3.11.0",
     "antd": "^6.7.4",
     "framer-motion": "^15.0.3",
@@ -51,6 +49,7 @@
     "react-i18next": "^18.0.4",
     "react-virtuoso": "^4.18.27",
     "tailwindcss": "^4.3.5",
+    "tauri-plugin-iap": "npm:@choochmeque/tauri-plugin-iap-api@0.9.1",
     "zustand": "^5.1.1"
   },
   "devDependencies": {

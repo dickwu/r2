@@ -366,7 +366,7 @@ impl PayloadReservation {
             let temp_dir = std::env::temp_dir();
             disk_lease = Some(
                 DiskLease::reserve(&temp_dir, expected, || {
-                    crate::mount::available_space(&temp_dir)
+                    crate::disk_space::available_space(&temp_dir)
                 })
                 .map_err(|e| {
                     ReadError::permanent(format!("Cannot reserve relay part cache disk space: {e}"))

@@ -1141,7 +1141,8 @@
       "account": "Account",
       "mounts": "Mounts",
       "storage": "Storage",
-      "shortcuts": "Shortcuts"
+      "shortcuts": "Shortcuts",
+      "support": "Support"
     },
     "language": {
       "title": "Language",
@@ -1253,5 +1254,29 @@
     "showDetails": "Show details",
     "hideDetails": "Hide details",
     "dismissNotification": "Dismiss notification"
+  },
+  "support": {
+    "openSource": {
+      "title": "The open-source edition has more features",
+      "desc": "This Mac App Store edition leaves out features that the App Sandbox does not allow. The free open-source edition adds:",
+      "featureMount": "Mount a bucket as a local drive over NFS and edit its files in Finder",
+      "featureUpdates": "Built-in update checks and one-click updates",
+      "featurePlatforms": "Builds for Intel and Apple silicon Macs, Windows, and Linux",
+      "download": "Get the open-source edition",
+      "github": "View on GitHub"
+    },
+    "tip": {
+      "title": "Buy me a coffee",
+      "desc": "R2 Client is free and open source. If it helps you, an optional tip supports its development.",
+      "thanks": "Thank you for the coffee!",
+      "pending": "Your tip is waiting for approval. Thank you!",
+      "failed": "The tip could not be completed. You were not charged.",
+      "loading": "Loading tip options…",
+      "unavailable": "Tip options are not available right now.",
+      "retry": "Try again",
+      "buy": "Tip",
+      "buying": "Processing…",
+      "note": "Tips are optional and do not unlock features. Payment is handled by the App Store."
+    }
   }
 }

@@ -1205,7 +1205,8 @@
       "account": "Cuenta",
       "mounts": "Montajes",
       "storage": "Almacenamiento",
-      "shortcuts": "Atajos"
+      "shortcuts": "Atajos",
+      "support": "Apoyo"
     },
     "language": {
       "title": "Idioma",
@@ -1317,5 +1318,29 @@
     "showDetails": "Mostrar detalles",
     "hideDetails": "Ocultar detalles",
     "dismissNotification": "Descartar notificación"
+  },
+  "support": {
+    "openSource": {
+      "title": "La edición de código abierto tiene más funciones",
+      "desc": "Esta edición de Mac App Store no incluye funciones que el App Sandbox no permite. La edición gratuita de código abierto añade:",
+      "featureMount": "Montar un bucket como unidad local mediante NFS y editar sus archivos en el Finder",
+      "featureUpdates": "Búsqueda de actualizaciones integrada y actualización con un clic",
+      "featurePlatforms": "Versiones para Mac con Intel y Apple silicon, Windows y Linux",
+      "download": "Obtener la edición de código abierto",
+      "github": "Ver en GitHub"
+    },
+    "tip": {
+      "title": "Invítame a un café",
+      "desc": "R2 Client es gratuito y de código abierto. Si te resulta útil, una propina opcional apoya su desarrollo.",
+      "thanks": "¡Gracias por el café!",
+      "pending": "Tu propina está pendiente de aprobación. ¡Gracias!",
+      "failed": "No se pudo completar la propina. No se te ha cobrado nada.",
+      "loading": "Cargando opciones de propina…",
+      "unavailable": "Las opciones de propina no están disponibles ahora mismo.",
+      "retry": "Reintentar",
+      "buy": "Dar propina",
+      "buying": "Procesando…",
+      "note": "Las propinas son opcionales y no desbloquean funciones. El pago lo gestiona el App Store."
+    }
   }
 }

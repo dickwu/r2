@@ -1,0 +1,17 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "build": {
+    "beforeBuildCommand": "bun scripts/fetch-ffmpeg.ts --target aarch64-apple-darwin --target x86_64-apple-darwin && lipo -create -output src-tauri/binaries/r2-ffmpeg-universal-apple-darwin src-tauri/binaries/r2-ffmpeg-aarch64-apple-darwin src-tauri/binaries/r2-ffmpeg-x86_64-apple-darwin && bun run build"
+  },
+  "bundle": {
+    "createUpdaterArtifacts": false,
+    "category": "DeveloperTool",
+    "macOS": {
+      "entitlements": "./appstore/Entitlements.plist",
+      "files": {
+        "Resources/PrivacyInfo.xcprivacy": "./appstore/PrivacyInfo.xcprivacy"
+      },
+      "minimumSystemVersion": "13.0"
+    }
+  }
+}

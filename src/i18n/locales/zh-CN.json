@@ -1077,7 +1077,8 @@
       "account": "账户",
       "mounts": "挂载",
       "storage": "存储",
-      "shortcuts": "快捷键"
+      "shortcuts": "快捷键",
+      "support": "支持"
     },
     "language": {
       "title": "语言",
@@ -1189,5 +1190,29 @@
     "showDetails": "显示详情",
     "hideDetails": "隐藏详情",
     "dismissNotification": "关闭通知"
+  },
+  "support": {
+    "openSource": {
+      "title": "开源版支持更多功能",
+      "desc": "这个 Mac App Store 版本去掉了 App 沙盒不允许的功能。免费的开源版还支持：",
+      "featureMount": "通过 NFS 把存储桶挂载为本地驱动器，在访达中编辑文件",
+      "featureUpdates": "内置更新检查和一键更新",
+      "featurePlatforms": "提供 Intel 和 Apple 芯片 Mac、Windows 和 Linux 版本",
+      "download": "获取开源版",
+      "github": "在 GitHub 上查看"
+    },
+    "tip": {
+      "title": "请我喝杯咖啡",
+      "desc": "R2 Client 免费且开源。如果它对你有帮助，可以自愿打赏，支持后续开发。",
+      "thanks": "谢谢你的咖啡！",
+      "pending": "你的打赏正在等待批准，谢谢！",
+      "failed": "打赏未能完成，没有扣款。",
+      "loading": "正在加载打赏选项…",
+      "unavailable": "暂时无法加载打赏选项。",
+      "retry": "重试",
+      "buy": "打赏",
+      "buying": "处理中…",
+      "note": "打赏完全自愿，不会解锁任何功能。付款由 App Store 处理。"
+    }
   }
 }

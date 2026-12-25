@@ -8,22 +8,20 @@ import {
   SettingOutlined,
   UnorderedListOutlined,
   CheckOutlined,
-  LinkOutlined,
   DatabaseOutlined,
+  CoffeeOutlined,
 } from '@ant-design/icons';
 import { useThemeStore } from '@/app/stores/themeStore';
 import { ACCENT_LIST } from '@/app/lib/accent';
 import Modal from '@/app/components/ui/Modal';
 import SettingsAccountPanel from '@/app/components/SettingsAccountPanel';
-import SettingsMountsPanel from '@/app/components/SettingsMountsPanel';
 import SettingsStoragePanel from '@/app/components/SettingsStoragePanel';
-import { useShallow } from 'zustand/react/shallow';
+import SettingsSupportPanel from '@/app/components/SettingsSupportPanel';
 import { useUpdateStore } from '@/app/stores/updateStore';
-import { updateStatusView } from '@/app/lib/updates/updateStatus';
 import { useLanguageStore, type LanguagePreference } from '@/app/stores/languageStore';
 import { LOCALE_NATIVE_NAMES, SUPPORTED_LOCALES, systemLocale } from '@/i18n/locales';
 
-export type SettingsTab = 'appearance' | 'layout' | 'account' | 'mounts' | 'storage' | 'shortcuts';
+export type SettingsTab = 'appearance' | 'layout' | 'account' | 'storage' | 'support' | 'shortcuts';
 
 interface SettingsModalProps {
   open: boolean;
@@ -538,53 +536,16 @@ function ShortcutsPanel() {
 
 /* ── Version, release notes, and update check (nav foot) ────────── */
 function SettingsVersionFoot() {
-  const s = useUpdateStore(
-    useShallow((state) => ({
-      phase: state.phase,
-      manualCheck: state.manualCheck,
-      currentVersion: state.currentVersion,
-      update: state.update,
-      progress: state.progress,
-      failure: state.failure,
-      checkForUpdates: state.checkForUpdates,
-      openDialog: state.openDialog,
-      retry: state.retry,
-      openReleaseNotes: state.openReleaseNotes,
-    }))
-  );
+  const currentVersion = useUpdateStore((state) => state.currentVersion);
+  const openReleaseNotes = useUpdateStore((state) => state.openReleaseNotes);
   const { t } = useTranslation();
-  const view = updateStatusView(s);
-  // At rest the status bar shows the version; here the link names its action.
-  const label =
-    view.action === 'check' && s.phase !== 'upToDate' ? t('settings.checkForUpdates') : view.label;
-
-  const onUpdateClick = () => {
-    if (view.action === 'check') void s.checkForUpdates({ manual: true });
-    else if (view.action === 'retryCheck') void s.retry();
-    else if (view.action === 'openDialog') s.openDialog();
-  };
-
   return (
     <>
       <div className="settings-nav-version">
-        R2 Client{s.currentVersion ? ` ${s.currentVersion}` : ''}
+        R2 Client{currentVersion ? ` ${currentVersion}` : ''}
       </div>
-      <button type="button" className="settings-nav-link" onClick={s.openReleaseNotes}>
+      <button type="button" className="settings-nav-link" onClick={openReleaseNotes}>
         {t('settings.releaseNotes')}
-      </button>
-      <button
-        type="button"
-        className={
-          view.tone === 'accent'
-            ? 'settings-nav-link settings-nav-link-accent'
-            : 'settings-nav-link'
-        }
-        onClick={onUpdateClick}
-        disabled={view.action === 'none'}
-        title={view.hint}
-        aria-live="polite"
-      >
-        {label}
       </button>
     </>
   );
@@ -611,14 +572,14 @@ export default function SettingsModal({
     { id: 'appearance', label: t('settings.tabs.appearance'), icon: <SunOutlined /> },
     { id: 'layout', label: t('settings.tabs.layout'), icon: <AppstoreOutlined /> },
     { id: 'account', label: t('settings.tabs.account'), icon: <SettingOutlined /> },
-    { id: 'mounts', label: t('settings.tabs.mounts'), icon: <LinkOutlined /> },
     { id: 'storage', label: t('settings.tabs.storage'), icon: <DatabaseOutlined /> },
+    { id: 'support', label: t('settings.tabs.support'), icon: <CoffeeOutlined /> },
     { id: 'shortcuts', label: t('settings.tabs.shortcuts'), icon: <UnorderedListOutlined /> },
   ];
 
   // Only the preference panels save as you go; accounts, mounts and storage act on click.
   const footer =
-    tab === 'account' || tab === 'mounts' || tab === 'storage' ? (
+    tab === 'account' || tab === 'storage' ? (
       <>
         <button className="btn btn-primary" onClick={onClose}>
           {t('common.done')}
@@ -679,8 +640,8 @@ export default function SettingsModal({
           {tab === 'layout' && <LayoutPanel />}
           {tab === 'shortcuts' && <ShortcutsPanel />}
           {tab === 'account' && <SettingsAccountPanel initialAccountId={initialAccountId} />}
-          {tab === 'mounts' && <SettingsMountsPanel />}
           {tab === 'storage' && <SettingsStoragePanel />}
+          {tab === 'support' && <SettingsSupportPanel />}
         </div>
       </div>
     </Modal>

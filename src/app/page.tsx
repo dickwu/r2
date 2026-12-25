@@ -38,7 +38,6 @@ import {
   type DownloadSession,
 } from '@/app/stores/downloadStore';
 import { setupGlobalRenameListeners, useRenameStore } from '@/app/stores/renameStore';
-import { setupGlobalMountListeners, useMountStore } from '@/app/stores/mountStore';
 import { useKeyboardShortcuts } from '@/app/hooks/useKeyboardShortcuts';
 import { useGlobalShortcuts } from '@/app/hooks/useGlobalShortcuts';
 import type { CommandAction } from '@/app/components/CommandPalette';
@@ -64,7 +63,6 @@ const DownloadTaskModal = dynamic(() => import('@/app/components/DownloadTaskMod
   ssr: false,
 });
 const MoveTaskModal = dynamic(() => import('@/app/components/MoveTaskModal'), { ssr: false });
-const MountModal = dynamic(() => import('@/app/components/MountModal'), { ssr: false });
 const CommandPalette = dynamic(() => import('@/app/components/CommandPalette'), { ssr: false });
 const ReportProblemModal = dynamic(() => import('@/app/components/report/ReportProblemModal'), {
   ssr: false,
@@ -154,7 +152,6 @@ export default function Home() {
   const { message } = App.useApp();
   const { t } = useTranslation();
   const sidebarStyle = useThemeStore((s) => s.sidebarStyle);
-  const mountModalOpen = useMountStore((s) => s.modalOpen);
   const moveTaskModalOpen = useMoveStore((s) => s.modalOpen);
   const downloadTaskModalOpen = useDownloadStore((s) => s.modalOpen);
   const reportOpen = useReportStore((s) => s.isOpen);
@@ -448,7 +445,6 @@ export default function Home() {
     setupGlobalDownloadListeners();
     void setupGlobalMoveListeners().then(() => loadAllActiveMoves());
     setupGlobalRenameListeners();
-    setupGlobalMountListeners();
   }, []);
 
   // Refill the queue whenever a running download reaches a terminal state.
@@ -1295,8 +1291,6 @@ export default function Home() {
                 initialTab={settingsTab}
               />
             )}
-
-            {mountModalOpen && <MountModal />}
 
             {uploadModalOpen && (
               <UploadModal
