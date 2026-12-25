@@ -107,16 +107,99 @@ jobs:
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
           echo "/opt/homebrew/bin" >> "$GITHUB_PATH"
 
-      - name: Use ad-hoc signing without touching the user keychain search list
+      - name: Prepare Developer ID signing in a temporary keychain
         if: matrix.self_hosted
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
         run: |
           set -euo pipefail
-          # Never replace the user keychain search list: doing so hid
-          # login.keychain-db from every other app on this Mac for the whole job.
-          # Do not use identities from the login keychain (this machine has a
-          # Developer ID for a different org). Match hosted-runner behavior: ad-hoc.
-          # codesign with identity "-" signs ad-hoc and looks up no keychain.
-          echo "APPLE_SIGNING_IDENTITY=-" >> "$GITHUB_ENV"
+          # Sign with "Developer ID Application: PEILIN WU (576B5B7T4U)" and notarize.
+          # Never use the GFIT identity (435G8DAVFP) that is also in the login keychain.
+          #
+          # Do not hand APPLE_CERTIFICATE to Tauri: its bundler creates its own
+          # keychain in ~/Library/Keychains and appends it to the user keychain
+          # search list for the whole build. Instead import the certificate into a
+          # temporary keychain under RUNNER_TEMP that is never added to the search
+          # list, and put a codesign wrapper first on PATH that passes
+          # --keychain <that keychain>. codesign from a headless session hangs when
+          # it has to look the identity up in the login keychain.
+          expected_identity="Developer ID Application: PEILIN WU (576B5B7T4U)"
+          for v in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY \
+            APPLE_TEAM_ID APPLE_API_KEY APPLE_API_ISSUER APPLE_API_KEY_P8; do
+            if [ -z "${!v:-}" ]; then
+              echo "::error::Secret $v is not set; refusing to ship an unsigned macOS build."
+              exit 1
+            fi
+          done
+          if [ "$APPLE_SIGNING_IDENTITY" != "$expected_identity" ] || [ "$APPLE_TEAM_ID" != "576B5B7T4U" ]; then
+            echo "::error::APPLE_SIGNING_IDENTITY / APPLE_TEAM_ID are not the PEILIN WU team (576B5B7T4U)."
+            exit 1
+          fi
+          identity="$APPLE_SIGNING_IDENTITY"
+
+          dir="$RUNNER_TEMP/r2-devid-signing"
+          rm -rf "$dir"
+          mkdir -p "$dir/bin"
+          chmod 700 "$dir"
+          kc="$dir/r2-ci-signing.keychain-db"
+          kcpass="$(openssl rand -hex 24)"
+          security create-keychain -p "$kcpass" "$kc"
+          security unlock-keychain -p "$kcpass" "$kc"
+          # No auto-lock during a long build.
+          security set-keychain-settings "$kc"
+
+          p12="$dir/certificate.p12"
+          printf '%s' "$APPLE_CERTIFICATE" | base64 -D > "$p12"
+          chmod 600 "$p12"
+          security import "$p12" -k "$kc" -P "$APPLE_CERTIFICATE_PASSWORD" \
+            -T /usr/bin/codesign -T /usr/bin/productbuild >/dev/null
+          rm -f "$p12"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$kcpass" "$kc" >/dev/null
+
+          found="$(security find-identity -v -p codesigning "$kc")"
+          echo "$found"
+          if ! printf '%s\n' "$found" | grep -qF "$identity"; then
+            echo "::error::The imported certificate is not $identity."
+            exit 1
+          fi
+          if printf '%s\n' "$found" | grep -qF "435G8DAVFP"; then
+            echo "::error::The imported certificate belongs to the GFIT team."
+            exit 1
+          fi
+
+          key="$dir/AuthKey_notarization.p8"
+          ( umask 077 && printf '%s' "$APPLE_API_KEY_P8" > "$key" )
+
+          cat > "$dir/bin/codesign" <<'WRAP'
+          #!/bin/bash
+          # Added by the Release workflow: sign with the job's temporary keychain.
+          for a in "$@"; do
+            if [ "$a" = "--keychain" ]; then
+              exec /usr/bin/codesign "$@"
+            fi
+          done
+          if [ -n "${R2_SIGN_KEYCHAIN:-}" ]; then
+            exec /usr/bin/codesign --keychain "$R2_SIGN_KEYCHAIN" "$@"
+          fi
+          exec /usr/bin/codesign "$@"
+          WRAP
+          chmod 755 "$dir/bin/codesign"
+
+          echo "$dir/bin" >> "$GITHUB_PATH"
+          {
+            echo "R2_SIGN_KEYCHAIN=$kc"
+            echo "APPLE_SIGNING_IDENTITY=$identity"
+            echo "APPLE_TEAM_ID=$APPLE_TEAM_ID"
+            echo "APPLE_API_KEY=$APPLE_API_KEY"
+            echo "APPLE_API_ISSUER=$APPLE_API_ISSUER"
+            echo "APPLE_API_KEY_PATH=$key"
+          } >> "$GITHUB_ENV"
 
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
@@ -186,6 +269,77 @@ jobs:
           updaterJsonKeepUniversal: true
           args: ${{ matrix.args }}
 
+      - name: Notarize and staple the disk image, then verify signing
+        if: matrix.self_hosted
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_VERSION: ${{ needs.create-release.outputs.version }}
+        run: |
+          set -euo pipefail
+          # Tauri signs, notarizes and staples the .app (and signs the .dmg), and
+          # packs the stapled .app into the updater .app.tar.gz. It does not
+          # notarize the .dmg, so do that here and replace the .dmg that
+          # tauri-action already uploaded to the draft release.
+          target_dir="${CARGO_TARGET_DIR:-src-tauri/target}"
+          triple="${{ matrix.args }}"
+          triple="${triple#--target }"
+          bundle="$target_dir/$triple/release/bundle"
+          app="$bundle/macos/r2.app"
+          dmg="$(ls "$bundle"/dmg/*.dmg | head -n 1)"
+          identity="$APPLE_SIGNING_IDENTITY"
+
+          echo "Notarizing $(basename "$dmg")"
+          xcrun notarytool submit "$dmg" --key "$APPLE_API_KEY_PATH" \
+            --key-id "$APPLE_API_KEY" --issuer "$APPLE_API_ISSUER" --wait --output-format json \
+            | tee "$RUNNER_TEMP/r2-dmg-notarization.json"
+          grep -q '"status" *: *"Accepted"' "$RUNNER_TEMP/r2-dmg-notarization.json"
+          xcrun stapler staple "$dmg"
+
+          echo "== app"
+          codesign --verify --deep --strict --verbose=2 "$app"
+          codesign -dv --verbose=2 "$app" 2>&1 | grep -E 'Authority|TeamIdentifier|Timestamp|flags'
+          info="$(codesign -dv --verbose=2 "$app" 2>&1)"
+          grep -qF "Authority=$identity" <<<"$info"
+          grep -q "TeamIdentifier=$APPLE_TEAM_ID" <<<"$info"
+          echo "== bundled ffmpeg"
+          codesign --verify --strict --verbose=2 "$app/Contents/MacOS/r2-ffmpeg"
+          info="$(codesign -dv --verbose=2 "$app/Contents/MacOS/r2-ffmpeg" 2>&1)"
+          grep -q "TeamIdentifier=$APPLE_TEAM_ID" <<<"$info"
+          grep -q 'flags=.*runtime' <<<"$info"
+          xcrun stapler validate "$app"
+          spctl -a -vvv -t exec "$app"
+          out="$(spctl -a -vvv -t exec "$app" 2>&1)"
+          grep -q 'Notarized Developer ID' <<<"$out"
+
+          echo "== dmg"
+          codesign --verify --verbose=2 "$dmg"
+          info="$(codesign -dv --verbose=2 "$dmg" 2>&1)"
+          grep -q "TeamIdentifier=$APPLE_TEAM_ID" <<<"$info"
+          xcrun stapler validate "$dmg"
+          spctl -a -vvv -t install "$dmg"
+          out="$(spctl -a -vvv -t install "$dmg" 2>&1)"
+          grep -q 'Notarized Developer ID' <<<"$out"
+
+          echo "== updater archive"
+          tar="$(ls "$bundle"/macos/*.app.tar.gz | head -n 1)"
+          x="$(mktemp -d)"
+          tar -xzf "$tar" -C "$x"
+          xcrun stapler validate "$x/r2.app"
+          info="$(codesign -dv --verbose=2 "$x/r2.app" 2>&1)"
+          grep -q "TeamIdentifier=$APPLE_TEAM_ID" <<<"$info"
+          rm -rf "$x"
+
+          echo "== replace the uploaded dmg on the draft release"
+          case "$triple" in
+            aarch64-apple-darwin) arch=aarch64 ;;
+            x86_64-apple-darwin) arch=x64 ;;
+            *) echo "unexpected target $triple"; exit 1 ;;
+          esac
+          up="$(mktemp -d)/r2_${RELEASE_VERSION}_${arch}.dmg"
+          cp "$dmg" "$up"
+          gh release upload "v$RELEASE_VERSION" "$up" --clobber -R "$GITHUB_REPOSITORY"
+          rm -f "$up"
+
       - name: Clean up legacy CI keychain state
         if: ${{ always() && matrix.self_hosted }}
         run: |
@@ -204,6 +358,10 @@ jobs:
             rm -f "$STATE"
           fi
           rm -f "$RUNNER_TEMP"/r2-ci-signing.keychain-db || true
+          if [ -d "$RUNNER_TEMP/r2-devid-signing" ]; then
+            security delete-keychain "$RUNNER_TEMP/r2-devid-signing/r2-ci-signing.keychain-db" 2>/dev/null || true
+            rm -rf "$RUNNER_TEMP/r2-devid-signing"
+          fi
       - name: Clean self-hosted build artifacts
         if: ${{ always() && matrix.self_hosted }}
         continue-on-error: true
@@ -248,6 +406,10 @@ jobs:
               "$RUNNER_TEMP"/*.cert \
               "$RUNNER_TEMP"/certificate* \
               "$RUNNER_TEMP"/*keychain* || true
+            if [ -d "$RUNNER_TEMP/r2-devid-signing" ]; then
+              security delete-keychain "$RUNNER_TEMP/r2-devid-signing/r2-ci-signing.keychain-db" 2>/dev/null || true
+              rm -rf "$RUNNER_TEMP/r2-devid-signing"
+            fi
           fi
 
           echo "Disk after cleanup:"

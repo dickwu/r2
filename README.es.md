@@ -91,16 +91,7 @@ No necesitas configurar nada: la aplicación incluye su propio ffmpeg para gener
 
 ## Instalación en macOS
 
-En macOS tienes que permitir manualmente que la aplicación se ejecute:
-
-1. Abre Ajustes del Sistema → Privacidad y seguridad
-2. Haz clic en «Abrir igualmente» junto al mensaje de aplicación bloqueada
-
-Si la aplicación no aparece en Privacidad y seguridad, ejecuta:
-
-```bash
-sudo xattr -d com.apple.quarantine /Applications/r2.app/
-```
+Las versiones para macOS están firmadas con un Developer ID y notarizadas por Apple, así que puedes abrir la aplicación normalmente después de arrastrarla a Aplicaciones.
 
 Si aparece un error que impide ejecutarla, prueba a ejecutar:
 

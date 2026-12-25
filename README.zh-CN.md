@@ -91,16 +91,7 @@ brew install dickwu/tap/r2
 
 ## macOS 安装说明
 
-在 macOS 上，你需要手动允许应用运行：
-
-1. 打开“系统设置”→“隐私与安全性”
-2. 在应用被阻止的提示旁点击“仍要打开”
-
-如果该应用没有出现在“隐私与安全性”设置中，请运行：
-
-```bash
-sudo xattr -d com.apple.quarantine /Applications/r2.app/
-```
+macOS 版本已使用 Developer ID 签名并经过 Apple 公证，拖到“应用程序”文件夹后即可正常打开。
 
 如果遇到无法运行的错误，请尝试运行：
 

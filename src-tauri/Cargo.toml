@@ -3,7 +3,7 @@ members = [".", "crates/range-dl"]
 
 [package]
 name = "r2"
-version = "0.3.34"
+version = "0.3.35"
 description = "A desktop application for managing Cloudflare R2 storage buckets."
 authors = ["Peilin Wu"]
 edition = "2021"
@@ -66,7 +66,7 @@ libwebp-sys = { version = "0.14", default-features = false, features = ["std", "
 # Multi-threaded download engine with Range-based parallel chunk acceleration
 range-dl = { path = "crates/range-dl" }
 # Dev-only: connector for AI-assisted testing (opt-in via --features connector)
-tauri-plugin-connector = { version = "0.17", optional = true }
+tauri-plugin-connector = { version = "0.18", optional = true }
 async-trait = "0.1"
 tauri-plugin-iap = "0.9.1"
 

@@ -91,16 +91,7 @@ No extra setup is needed: the app ships with its own bundled ffmpeg for video th
 
 ## macOS Installation
 
-On macOS, you need to manually allow the app to run:
-
-1. Open System Preferences → Privacy & Security
-2. Click "Open Anyway" next to the blocked app message
-
-If the app doesn't appear in Privacy & Security settings, run:
-
-```bash
-sudo xattr -d com.apple.quarantine /Applications/r2.app/
-```
+The macOS builds are signed with a Developer ID and notarized by Apple, so you can open the app normally after dragging it to Applications.
 
 if you are getting error that can not run, try to run:
 

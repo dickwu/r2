@@ -91,16 +91,7 @@ brew install dickwu/tap/r2
 
 ## macOS पर इंस्टॉलेशन
 
-macOS पर आपको ऐप चलाने की अनुमति मैन्युअल रूप से देनी होगी:
-
-1. System Settings → Privacy & Security खोलें
-2. ब्लॉक किए गए ऐप के संदेश के पास "Open Anyway" पर क्लिक करें
-
-अगर ऐप Privacy & Security सेटिंग्स में नहीं दिखता, तो यह चलाएँ:
-
-```bash
-sudo xattr -d com.apple.quarantine /Applications/r2.app/
-```
+macOS बिल्ड Developer ID से साइन किए गए हैं और Apple द्वारा notarized हैं, इसलिए Applications में ड्रैग करने के बाद आप ऐप को सामान्य रूप से खोल सकते हैं।
 
 अगर ऐप न चल पाने की त्रुटि आ रही है, तो यह चलाकर देखें:
 
