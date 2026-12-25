@@ -22,11 +22,8 @@ use tokio::sync::OnceCell;
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub enum Condition {
     PutCreate,
-    PutMatch,
     CompleteCreate,
-    CompleteMatch,
     CopyCreate,
-    CopyMatch,
     CopySource,
     PartCopySource,
     DeleteMatch,
@@ -38,6 +35,7 @@ static CAPABILITIES: OnceLock<Mutex<Cache>> = OnceLock::new();
 
 /// Answers a condition without asking the storage, which a test cannot reach.
 #[cfg(test)]
+#[allow(dead_code)]
 pub fn assume(bucket: &str, scope: &str, condition: Condition, answer: bool) {
     let cell = Arc::new(OnceCell::new_with(Some((answer, Instant::now()))));
     CAPABILITIES
@@ -157,16 +155,6 @@ async fn probe(
             .ok_or("Capability probe did not return an object identity")?
             .to_string();
         let rejected = match condition {
-            Condition::PutMatch => condition_rejected(
-                client
-                    .put_object()
-                    .bucket(bucket)
-                    .key(&key)
-                    .if_match("\"r2-deliberately-nonmatching-etag\"")
-                    .body(ByteStream::from_static(b"replacement"))
-                    .send()
-                    .await,
-            )?,
             Condition::PutCreate => condition_rejected(
                 client
                     .put_object()
@@ -186,7 +174,7 @@ async fn probe(
                     .send()
                     .await,
             )?,
-            Condition::CopyCreate | Condition::CopyMatch | Condition::CopySource => {
+            Condition::CopyCreate | Condition::CopySource => {
                 client
                     .put_object()
                     .bucket(bucket)
@@ -202,14 +190,12 @@ async fn probe(
                     .copy_source(format!("{}/{}", urlencoding::encode(bucket), source));
                 let request = if condition == Condition::CopyCreate {
                     request.if_none_match("*")
-                } else if condition == Condition::CopyMatch {
-                    request.if_match("\"r2-deliberately-nonmatching-etag\"")
                 } else {
                     request.copy_source_if_match("\"r2-deliberately-nonmatching-etag\"")
                 };
                 condition_rejected(request.send().await)?
             }
-            Condition::CompleteCreate | Condition::CompleteMatch | Condition::PartCopySource => {
+            Condition::CompleteCreate | Condition::PartCopySource => {
                 let created = client
                     .create_multipart_upload()
                     .bucket(bucket)
@@ -280,11 +266,7 @@ async fn probe(
                     .key(&key)
                     .upload_id(id)
                     .multipart_upload(CompletedMultipartUpload::builder().parts(part).build());
-                let request = if condition == Condition::CompleteCreate {
-                    request.if_none_match("*")
-                } else {
-                    request.if_match("\"r2-deliberately-nonmatching-etag\"")
-                };
+                let request = request.if_none_match("*");
                 condition_rejected(request.send().await)?
             }
         };

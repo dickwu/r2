@@ -4,7 +4,6 @@
 //! or allocated filesystem blocks. SDK
 //! internals and files not opened by this process are deliberately not claimed.
 //! Admission limits remain enforced by their owning cache/stage/relay budgets.
-use serde::Serialize;
 use std::collections::HashMap;
 use std::io;
 use std::path::Path;
@@ -14,16 +13,11 @@ use std::sync::{Mutex, OnceLock};
 #[derive(Clone, Copy, Debug)]
 #[repr(usize)]
 pub enum ResourceKind {
-    Stage,
-    Snapshot,
-    Wal,
     RelaySpool,
     RelayBuffer,
-    ReadCache,
-    ResponseBody,
 }
 
-const KINDS: usize = 7;
+const KINDS: usize = 2;
 #[derive(Debug, Default)]
 struct Usage {
     live: AtomicU64,
@@ -68,6 +62,7 @@ impl ByteLease {
         self.bytes = bytes;
     }
 
+    #[cfg(test)]
     pub fn bytes(&self) -> u64 {
         self.bytes
     }
@@ -76,36 +71,6 @@ impl ByteLease {
 impl Drop for ByteLease {
     fn drop(&mut self) {
         self.resize(0);
-    }
-}
-
-#[derive(Debug, Default, Clone, Serialize)]
-pub struct ResourceSnapshot {
-    pub stage_bytes: u64,
-    pub snapshot_bytes: u64,
-    pub wal_bytes: u64,
-    pub relay_spool_reserved_bytes: u64,
-    pub relay_buffer_reserved_bytes: u64,
-    pub read_cache_bytes: u64,
-    pub response_body_reserved_bytes: u64,
-    pub disk_growth_reserved_bytes: u64,
-    /// Same ordering as the named fields. Each peak belongs to its own class;
-    /// summing peaks would not be a simultaneous process high-water mark.
-    pub peak_bytes_by_kind: [u64; KINDS],
-}
-
-pub fn snapshot() -> ResourceSnapshot {
-    let read = |kind: ResourceKind| USAGE[kind as usize].live.load(Ordering::Relaxed);
-    ResourceSnapshot {
-        stage_bytes: read(ResourceKind::Stage),
-        snapshot_bytes: read(ResourceKind::Snapshot),
-        wal_bytes: read(ResourceKind::Wal),
-        relay_spool_reserved_bytes: read(ResourceKind::RelaySpool),
-        relay_buffer_reserved_bytes: read(ResourceKind::RelayBuffer),
-        read_cache_bytes: read(ResourceKind::ReadCache),
-        response_body_reserved_bytes: read(ResourceKind::ResponseBody),
-        disk_growth_reserved_bytes: DISK_GROWTH.load(Ordering::Relaxed),
-        peak_bytes_by_kind: std::array::from_fn(|index| USAGE[index].peak.load(Ordering::Relaxed)),
     }
 }
 

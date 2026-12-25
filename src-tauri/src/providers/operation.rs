@@ -5,7 +5,6 @@
 use super::s3_client::{describe_s3_error, s3_error_class, StorageErrorClass};
 use aws_sdk_s3::config::http::HttpResponse;
 use aws_sdk_s3::error::{ProvideErrorMetadata, SdkError};
-use serde::Serialize;
 use std::collections::HashMap;
 use std::fmt;
 use std::future::Future;
@@ -274,7 +273,8 @@ fn endpoint_budget(endpoint: &str) -> Arc<EndpointBudget> {
     budget
 }
 
-#[derive(Debug, Default, Clone, Serialize)]
+#[cfg(test)]
+#[derive(Debug, Default, Clone, serde::Serialize)]
 pub struct OperationMetrics {
     pub attempts: u64,
     pub retries: u64,
@@ -296,6 +296,7 @@ static BACKOFF_US: AtomicU64 = AtomicU64::new(0);
 /// Process-wide totals. Every concurrent operation adds to them, so the
 /// difference between two snapshots is not any one caller's time: a caller
 /// that needs its own passes `OperationTimings` to `with_timings`.
+#[cfg(test)]
 pub fn metrics() -> OperationMetrics {
     OperationMetrics {
         attempts: ATTEMPTS.load(Ordering::Relaxed),

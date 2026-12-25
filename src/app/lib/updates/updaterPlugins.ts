@@ -8,24 +8,8 @@ import { RELEASES_URL } from './releaseNotes';
  * with `setUpdaterPlugins`.
  */
 
-export type DownloadEvent =
-  | { event: 'Started'; data: { contentLength?: number } }
-  | { event: 'Progress'; data: { chunkLength: number } }
-  | { event: 'Finished' };
-
-/** The parts of an available update the app uses. */
-export interface AvailableUpdate {
-  version: string;
-  currentVersion?: string;
-  date?: string;
-  body?: string;
-  downloadAndInstall(onEvent?: (event: DownloadEvent) => void): Promise<void>;
-}
-
 export interface UpdaterPlugins {
   getVersion(): Promise<string>;
-  check(): Promise<AvailableUpdate | null>;
-  relaunch(): Promise<void>;
   fetch: FetchLike;
   openUrl(url: string): Promise<void>;
   releasesUrl: string;
@@ -33,9 +17,6 @@ export interface UpdaterPlugins {
 
 const tauriPlugins: UpdaterPlugins = {
   getVersion: async () => (await import('@tauri-apps/api/app')).getVersion(),
-  // Mac App Store edition: no self-updater; the App Store delivers updates.
-  check: async () => null,
-  relaunch: async () => {},
   // plugin-http, not window.fetch: the webview origin is not allowed to read
   // r2.lifefarmer.ca without CORS in every build, and the http scope already allows https://*.
   fetch: async (url, init) => {
