@@ -3,11 +3,13 @@
 import { useEffect, useState } from 'react';
 import { detectObjectType } from '@/app/components/preview/fetchPreviewBytes';
 import {
+  AUTO_LOAD_LIMIT_BYTES,
+  mayBePlainText,
   contradictsName,
   getContentTypePreview,
   getDetectedPreview,
   getExtensionPreview,
-  getFileExtension,
+  getPreviewExtension,
   type PreviewTarget,
 } from '@/app/components/preview/previewKind';
 
@@ -66,7 +68,7 @@ export function usePreviewTarget(
 ): PreviewResolution {
   const objectKey = file?.key ?? '';
   const filename = file?.name ?? '';
-  const byName = getExtensionPreview(getFileExtension(filename), textExtensions);
+  const byName = getExtensionPreview(getPreviewExtension(filename), textExtensions);
   // An empty object has nothing to identify.
   const lookupUrl = file?.size !== 0 ? url : null;
   const [lookup, setLookup] = useState<Lookup | null>(null);
@@ -84,7 +86,7 @@ export function usePreviewTarget(
           : { objectKey, url: lookupUrl, ...patch }
       );
     };
-    const name = getExtensionPreview(getFileExtension(filename), textExtensions);
+    const name = getExtensionPreview(getPreviewExtension(filename), textExtensions);
 
     (async () => {
       try {
@@ -103,6 +105,7 @@ export function usePreviewTarget(
         const mayNeedViewer = [
           getExtensionPreview(detected.extension, textExtensions),
           getContentTypePreview(detected.contentType, textExtensions),
+          getContentTypePreview(detected.mime, textExtensions),
         ].some((target) => target?.kind === 'viewer');
         const isViewerFormat = mayNeedViewer
           ? (await loadViewerFormats()).isFileViewerFormat
@@ -122,7 +125,14 @@ export function usePreviewTarget(
 
   const current =
     lookupUrl && lookup?.objectKey === objectKey && lookup.url === lookupUrl ? lookup : null;
-  const chosenSource = sources[objectKey] ?? 'name';
+  const content = current?.content?.target ?? null;
+  // ASCII files and text dumps also use these inspector extensions. Keep
+  // Monaco as the default for detected text and offer the inspector too.
+  const ambiguous = mayBePlainText(byName.extension);
+  const ambiguousText = ambiguous && content?.kind === 'text';
+  const chosenSource =
+    sources[objectKey] ??
+    (ambiguousText && (file?.size ?? 0) <= AUTO_LOAD_LIMIT_BYTES ? 'content' : 'name');
   const setSource = (source: PreviewSource) =>
     setSources((prev) => ({ ...prev, [objectKey]: source }));
   const resolution = (patch: Partial<PreviewResolution>): PreviewResolution => ({
@@ -137,11 +147,11 @@ export function usePreviewTarget(
 
   if (!lookupUrl) return resolution({});
   const nameRenders = byName.kind !== 'viewer' || current?.nameRenders;
+  if (ambiguous && !current?.content && !current?.error) return resolution({ pending: true });
   if (nameRenders === undefined) return resolution({ pending: true });
 
-  const content = current?.content?.target ?? null;
   if (nameRenders) {
-    if (!content || !contradictsName(byName, content)) return resolution({});
+    if (!content || (!ambiguousText && !contradictsName(byName, content))) return resolution({});
     const choices = { name: byName, content, contentName: current?.content?.name ?? '' };
     return chosenSource === 'content'
       ? resolution({ target: content, choices, source: 'content' })

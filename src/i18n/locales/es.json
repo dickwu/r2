@@ -849,6 +849,7 @@
     "needCreds": "Se necesitan credenciales de S3 para la URL firmada. Configúralas en los ajustes de la cuenta.",
     "noUrl": "No se pudo generar la URL del archivo",
     "noPreviewType": "No hay vista previa para este tipo de archivo",
+    "binaryLimit": "La vista previa binaria admite archivos de hasta {{size}}.",
     "largeHint": "La vista previa descarga el archivo completo ({{size}}) en memoria",
     "loadPreview": "Cargar vista previa",
     "ffmpegMissing": "no se encontró ffmpeg",
