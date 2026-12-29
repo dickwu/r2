@@ -18,6 +18,7 @@ jobs:
       contents: write
     outputs:
       release_id: ${{ steps.create.outputs.release_id }}
+      draft: ${{ steps.create.outputs.draft }}
       version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@v5
@@ -66,6 +67,20 @@ jobs:
               core.info(`Created draft release ${release.id}`);
             }
             core.setOutput('release_id', release.id);
+            core.setOutput('draft', String(release.draft));
+
+      - name: Notify bot
+        if: always()
+        continue-on-error: true
+        uses: ./.github/actions/bot-notify
+        with:
+          url: ${{ secrets.R2_BOT_WEBHOOK_URL }}
+          secret: ${{ secrets.R2_BOT_WEBHOOK_SECRET }}
+          event: release.created
+          status: ${{ job.status }}
+          version: ${{ steps.version.outputs.version }}
+          release-id: ${{ steps.create.outputs.release_id }}
+          draft: ${{ steps.create.outputs.draft }}
 
   publish-tauri:
     needs: create-release
@@ -415,3 +430,49 @@ jobs:
           echo "Disk after cleanup:"
           df -h "$HOME" || true
           exit 0
+
+      - name: Notify bot
+        if: always()
+        continue-on-error: true
+        uses: ./.github/actions/bot-notify
+        with:
+          url: ${{ secrets.R2_BOT_WEBHOOK_URL }}
+          secret: ${{ secrets.R2_BOT_WEBHOOK_SECRET }}
+          event: release.platform
+          status: ${{ job.status }}
+          version: ${{ needs.create-release.outputs.version }}
+          platform: ${{ matrix.platform }}
+          target: ${{ matrix.args }}
+
+  notify:
+    needs: [create-release, publish-tauri]
+    if: always()
+    runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    continue-on-error: true
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@v5
+        continue-on-error: true
+        with:
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            .github/actions/bot-notify
+            package.json
+          persist-credentials: false
+
+      - name: Notify bot
+        if: always()
+        continue-on-error: true
+        uses: ./.github/actions/bot-notify
+        with:
+          url: ${{ secrets.R2_BOT_WEBHOOK_URL }}
+          secret: ${{ secrets.R2_BOT_WEBHOOK_SECRET }}
+          event: release.completed
+          version: ${{ needs.create-release.outputs.version }}
+          needs: ${{ toJSON(needs) }}
+          github-token: ${{ github.token }}
+          release-id: ${{ needs.create-release.outputs.release_id }}
+          draft: ${{ needs.create-release.outputs.draft }}

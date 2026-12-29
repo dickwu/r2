@@ -82,3 +82,22 @@ jobs:
               --field message="chore: add r2 cask ${VERSION}" \
               --field content="${ENCODED}"
           fi
+
+      - name: Check out notification action
+        if: always()
+        continue-on-error: true
+        uses: actions/checkout@v5
+        with:
+          sparse-checkout: .github/actions/bot-notify
+          persist-credentials: false
+
+      - name: Notify bot
+        if: always()
+        continue-on-error: true
+        uses: ./.github/actions/bot-notify
+        with:
+          url: ${{ secrets.R2_BOT_WEBHOOK_URL }}
+          secret: ${{ secrets.R2_BOT_WEBHOOK_SECRET }}
+          event: homebrew.completed
+          status: ${{ job.status }}
+          tag: ${{ env.TAG }}

@@ -1,0 +1,65 @@
+name: Bot notify
+description: Post GitHub Actions status to the bot webhook
+
+inputs:
+  url:
+    description: Webhook URL. The action does nothing if the URL or secret is empty.
+    required: true
+  secret:
+    description: Webhook bearer secret.
+    required: true
+  event:
+    description: Callback event name.
+    required: true
+  status:
+    description: Job status, usually the job.status context.
+    default: ''
+  version:
+    description: Release version without the leading v.
+    default: ''
+  tag:
+    description: Release tag.
+    default: ''
+  platform:
+    description: Runner platform from the build matrix.
+    default: ''
+  target:
+    description: Build target arguments from the build matrix.
+    default: ''
+  summary:
+    description: Optional summary overriding the generated one.
+    default: ''
+  needs:
+    description: JSON of the needs context, used for the final release callback.
+    default: ''
+  github-token:
+    description: Token with actions read permission to collect per-platform results.
+    default: ''
+  release-id:
+    description: GitHub release ID.
+    default: ''
+  draft:
+    description: Whether the GitHub release is a draft.
+    default: ''
+
+runs:
+  using: composite
+  steps:
+    - name: Send bot notification
+      shell: bash
+      env:
+        R2_BOT_WEBHOOK_URL: ${{ inputs.url }}
+        R2_BOT_WEBHOOK_SECRET: ${{ inputs.secret }}
+        NOTIFY_EVENT: ${{ inputs.event }}
+        NOTIFY_STATUS: ${{ inputs.status }}
+        NOTIFY_VERSION: ${{ inputs.version }}
+        NOTIFY_TAG: ${{ inputs.tag }}
+        NOTIFY_PLATFORM: ${{ inputs.platform }}
+        NOTIFY_TARGET: ${{ inputs.target }}
+        NOTIFY_SUMMARY: ${{ inputs.summary }}
+        NOTIFY_NEEDS: ${{ inputs.needs }}
+        NOTIFY_GITHUB_TOKEN: ${{ inputs.github-token }}
+        NOTIFY_RELEASE_ID: ${{ inputs.release-id }}
+        NOTIFY_DRAFT: ${{ inputs.draft }}
+        NOTIFY_SCRIPT: ${{ github.action_path }}/notify.sh
+      run: bash "$NOTIFY_SCRIPT"
