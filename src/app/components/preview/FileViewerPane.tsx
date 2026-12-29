@@ -13,8 +13,17 @@ import {
   type PreviewDownloadProgress,
 } from '@/app/components/preview/fetchPreviewBytes';
 import { configureFileViewerAssetBase } from '@/app/components/preview/fileViewerAssets';
-import { isFileViewerFormat } from '@/app/components/preview/fileViewerFormats';
-import { getFileExtension, toViewerFilename } from '@/app/components/preview/previewKind';
+import {
+  binaryLimit,
+  exceedsBinaryLimit,
+  extraRenderers,
+  isFileViewerFormat,
+} from '@/app/components/preview/fileViewerFormats';
+import {
+  AUTO_LOAD_LIMIT_BYTES,
+  getPreviewExtension,
+  toViewerFilename,
+} from '@/app/components/preview/previewKind';
 import { useThemeStore } from '@/app/stores/themeStore';
 import { formatBytes } from '@/app/utils/formatBytes';
 
@@ -27,13 +36,6 @@ const { Text } = Typography;
 if (typeof window !== 'undefined') {
   configureFileViewerAssetBase(window.location.href);
 }
-
-/**
- * The viewer needs the whole object in memory, so objects above this size
- * (archives, disk images, design files…) wait for an explicit click instead
- * of downloading the moment they are opened or stepped onto with the arrow keys.
- */
-export const AUTO_LOAD_LIMIT_BYTES = 100 * 1024 * 1024;
 
 interface FileViewerPaneProps {
   url: string;
@@ -60,10 +62,11 @@ export default function FileViewerPane({
   // The URL the user confirmed a large download for; cleared by moving to another file.
   const [confirmedUrl, setConfirmedUrl] = useState<string | null>(null);
   const appTheme = useThemeStore((s) => s.theme);
-  const format = extension ?? getFileExtension(filename);
+  const format = extension ?? getPreviewExtension(filename);
   const supported = isFileViewerFormat(format);
   const isLarge = (size ?? 0) > AUTO_LOAD_LIMIT_BYTES;
-  const shouldLoad = supported && (!isLarge || confirmedUrl === url);
+  const tooLarge = exceedsBinaryLimit(format, size);
+  const shouldLoad = supported && !tooLarge && (!isLarge || confirmedUrl === url);
 
   const loadKey = `${url}:${filename}:${format}:${shouldLoad}`;
   const [seenLoadKey, setSeenLoadKey] = useState(loadKey);
@@ -81,6 +84,10 @@ export default function FileViewerPane({
     fetchPreviewBytes(url, { signal: controller.signal, onProgress: setProgress })
       .then((bytes) => {
         if (controller.signal.aborted) return;
+        if (exceedsBinaryLimit(format, bytes.byteLength)) {
+          setError(i18nT('preview.binaryLimit', { size: formatBytes(binaryLimit) }));
+          return;
+        }
         setFile(new File([bytes as BlobPart], toViewerFilename(filename, format)));
       })
       .catch((err: unknown) => {
@@ -95,6 +102,8 @@ export default function FileViewerPane({
   // The component reloads whenever this object's identity changes.
   const options = useMemo<ViewerOptions>(
     () => ({
+      rendererMode: 'extend',
+      renderers: extraRenderers,
       theme: appTheme === 'dark' ? 'dark' : 'light',
       // Download, print and HTML export go through <a download> and
       // window.open(), which the Tauri webview has no handler for: the click
@@ -105,12 +114,14 @@ export default function FileViewerPane({
     [appTheme]
   );
 
-  if (!supported) {
+  if (!supported || tooLarge) {
     return (
       <div className="flex flex-col items-center justify-center gap-2 py-10">
         <FileOutlined style={{ fontSize: 40, color: 'var(--accent)' }} />
         <Text type="secondary" style={{ fontSize: 12.5 }}>
-          {t('preview.noPreviewType')}
+          {tooLarge
+            ? t('preview.binaryLimit', { size: formatBytes(binaryLimit) })
+            : t('preview.noPreviewType')}
         </Text>
       </div>
     );
@@ -133,7 +144,7 @@ export default function FileViewerPane({
   if (error) {
     return (
       <div className="flex h-96 w-full items-center justify-center">
-        <Text type="danger">Error: {error}</Text>
+        <Text type="danger">{error}</Text>
       </div>
     );
   }

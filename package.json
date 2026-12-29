@@ -26,6 +26,13 @@
     "@aws-sdk/s3-request-presigner": "^3.1199.0",
     "@file-viewer/core": "3.4.4",
     "@file-viewer/react-full": "3.4.4",
+    "@file-viewer/renderer-3d": "3.4.4",
+    "@file-viewer/renderer-binary": "3.4.4",
+    "@file-viewer/renderer-design": "3.4.4",
+    "@file-viewer/renderer-dicom": "3.4.4",
+    "@file-viewer/renderer-drawing": "3.4.4",
+    "@file-viewer/renderer-signature": "3.4.4",
+    "@giro3d/giro3d": "3.0.0",
     "@monaco-editor/react": "^4.7.0",
     "@smithy/fetch-http-handler": "^5.8.1",
     "@tailwindcss/postcss": "^4.3.5",
@@ -38,10 +45,14 @@
     "@tauri-apps/plugin-os": "^2.4.0",
     "@tauri-apps/plugin-process": "^2.4.0",
     "@tauri-apps/plugin-updater": "^2.14.1",
+    "@thatopen/components": "3.6.0",
+    "@thatopen/fragments": "3.6.1",
     "@zumer/snapdom": "^3.12.0",
     "antd": "^6.7.5",
+    "bpmn-js": "18.33.1",
     "framer-motion": "^15.0.3",
     "i18next": "^27.2.17",
+    "jszip": "3.10.2",
     "marked": "^18.4.5",
     "monaco-editor": "^0.58.0",
     "next": "^16.5.3",
@@ -51,6 +62,7 @@
     "react-i18next": "^18.0.5",
     "react-virtuoso": "^4.18.28",
     "tailwindcss": "^4.3.5",
+    "web-ifc": "0.0.79",
     "zustand": "^5.1.1"
   },
   "devDependencies": {
@@ -60,9 +72,15 @@
     "@types/node": "^26.6.12",
     "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
+    "esbuild": "0.28.2",
     "oxlint": "^1.100.0",
     "prettier": "^3.10.3",
     "prettier-plugin-tailwindcss": "^0.8.1",
     "typescript": "~7.1.2"
+  },
+  "patchedDependencies": {
+    "@thatopen/fragments@3.6.1": "patches/@thatopen%2Ffragments@3.6.1.patch",
+    "@file-viewer/renderer-3d@3.4.4": "patches/@file-viewer%2Frenderer-3d@3.4.4.patch",
+    "@file-viewer/renderer-dicom@3.4.4": "patches/@file-viewer%2Frenderer-dicom@3.4.4.patch"
   }
 }

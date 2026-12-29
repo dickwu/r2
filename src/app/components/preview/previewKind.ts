@@ -12,6 +12,13 @@
  */
 export type PreviewKind = 'image' | 'video' | 'audio' | 'text' | 'viewer';
 
+/**
+ * The viewer needs the whole object in memory, so objects above this size
+ * (archives, disk images, design files…) wait for an explicit click instead
+ * of downloading the moment they are opened or stepped onto with the arrow keys.
+ */
+export const AUTO_LOAD_LIMIT_BYTES = 100 * 1024 * 1024;
+
 /** Where to preview an object, and as which format. */
 export interface PreviewTarget {
   kind: PreviewKind;
@@ -84,6 +91,54 @@ export const CONTENT_TYPE_EXTENSIONS: Readonly<Record<string, string>> = {
   'image/jxl': 'jxl',
   'image/vnd.adobe.photoshop': 'psd',
   'application/dicom': 'dcm',
+  'application/x-dicom': 'dcm',
+  'image/dicom': 'dcm',
+  // Adobe documents and resources.
+  'image/x-photoshop': 'psd',
+  'application/photoshop': 'psd',
+  'application/illustrator': 'ai',
+  'application/postscript': 'ps',
+  'application/eps': 'eps',
+  'image/x-eps': 'eps',
+  'application/vnd.adobe.indesign-idml-package': 'idml',
+  'application/x-indesign': 'indd',
+  'application/vnd.adobe.indesign': 'indd',
+  'application/vnd.adobe.incopy-icml': 'icml',
+  'application/vnd.adobe.xd': 'xd',
+  // Signature and timestamp containers.
+  'application/pkcs7-mime': 'p7m',
+  'application/x-pkcs7-mime': 'p7m',
+  'application/pkcs7-signature': 'p7s',
+  'application/x-pkcs7-signature': 'p7s',
+  'application/x-pkcs7-certificates': 'p7b',
+  'application/pkcs7': 'pkcs7',
+  'application/cms': 'cms',
+  'application/timestamp-query': 'tsq',
+  'application/timestamp-reply': 'tsr',
+  'application/timestamped-data': 'tsd',
+  'application/vnd.etsi.asic-s+zip': 'asics',
+  'application/vnd.etsi.asic-e+zip': 'asice',
+  'application/pgp': 'pgp',
+  'application/pgp-keys': 'asc',
+  'application/pgp-signature': 'sig',
+  'application/pgp-encrypted': 'pgp',
+  'application/jose': 'jws',
+  'application/jose+json': 'jws',
+  // Binary inspection is explicit. Generic octet streams stay unknown.
+  'application/x-elf': 'elf',
+  'application/x-executable': 'elf',
+  'application/x-pie-executable': 'elf',
+  'application/x-sharedlib': 'elf',
+  'application/vnd.microsoft.portable-executable': 'exe',
+  'application/x-msdownload': 'exe',
+  'application/x-dosexec': 'exe',
+  'application/x-msdos-program': 'exe',
+  'application/x-ms-dll': 'dll',
+  'application/x-mach-binary': 'macho',
+  'application/java-vm': 'class',
+  'application/x-java-applet': 'class',
+  'application/x-java-class': 'class',
+  'application/x-ihex': 'hex',
   // Video and audio.
   'video/mp4': 'mp4',
   'video/webm': 'webm',
@@ -168,6 +223,24 @@ export const CONTENT_TYPE_EXTENSIONS: Readonly<Record<string, string>> = {
   'application/vnd.android.package-archive': 'apk',
   'application/x-iso9660-image': 'iso',
   // 3D models, drawings and maps.
+  'application/bpmn+xml': 'bpmn',
+  'application/vnd.bpmn+xml': 'bpmn',
+  'application/x-bpmn+xml': 'bpmn',
+  'application/x-step': 'step',
+  'model/step': 'step',
+  'model/iges': 'iges',
+  'model/ifc': 'ifc',
+  'application/x-ifc': 'ifc',
+  'application/ifc': 'ifc',
+  'application/x-step-ifc': 'ifc',
+  'application/vnd.las': 'las',
+  'application/vnd.laszip': 'laz',
+  'application/x-las': 'las',
+  'application/x-laz': 'laz',
+  'image/x-geotiff': 'geotiff',
+  'image/geotiff': 'geotiff',
+  'application/city+json': 'cityjson',
+  'application/vnd.ogc.3dtiles+zip': '3tz',
   'model/gltf-binary': 'glb',
   'model/gltf+json': 'gltf',
   'model/obj': 'obj',
@@ -188,6 +261,17 @@ export const CONTENT_TYPE_EXTENSIONS: Readonly<Record<string, string>> = {
   'application/vnd.sqlite3': 'sqlite',
   'application/x-sqlite3': 'sqlite',
   'application/vnd.apache.parquet': 'parquet',
+  'application/avro': 'avro',
+  'application/x-webarchive': 'webarchive',
+  'application/vnd.ms-htmlhelp': 'chm',
+  'application/x-fictionbook+xml': 'fb2',
+  'application/vnd.wordperfect': 'wpd',
+  'application/x-hwp': 'hwp',
+  'application/vnd.hancom.hwpx': 'hwpx',
+  'application/ofd': 'ofd',
+  'application/vnd.xmind.workbook': 'xmind',
+  'application/vnd.apple.mpegurl': 'm3u8',
+  'application/x-mpegurl': 'm3u8',
   'application/wasm': 'wasm',
 };
 
@@ -205,6 +289,13 @@ const GENERIC_DETECTIONS = [
 
 /** Extensions that name the same format. */
 const FORMAT_ALIASES: Readonly<Record<string, string>> = {
+  dicom: 'dcm',
+  gpg: 'pgp',
+  sce: 'asice',
+  scs: 'asics',
+  p7c: 'p7b',
+  stp: 'step',
+  igs: 'iges',
   jpeg: 'jpg',
   tif: 'tiff',
   htm: 'html',
@@ -217,9 +308,22 @@ function getMimeEssence(type: string): string {
   return type.split(';')[0].trim().toLowerCase();
 }
 
+export function getPreviewExtension(filename: string): string {
+  const lower = filename.toLowerCase();
+  if (lower.endsWith('.city.json')) return 'cityjson';
+  if (lower.endsWith('.3dtiles.zip')) return '3tz';
+  if (lower.endsWith('.copc.laz')) return 'copc';
+  return getFileExtension(filename);
+}
+
 export function getFileExtension(filename: string): string {
   const dot = filename.lastIndexOf('.');
   return dot === -1 ? '' : filename.slice(dot + 1).toLowerCase();
+}
+
+// Wait for sniffing before starting an inspector download for text dumps.
+export function mayBePlainText(extension: string): boolean {
+  return ['asc', 'hex', 'bin', 'class'].includes(extension);
 }
 
 function getExtensionPreviewKind(
@@ -234,7 +338,7 @@ function getExtensionPreviewKind(
 }
 
 export function getPreviewKind(filename: string, textExtensions: readonly string[]): PreviewKind {
-  return getExtensionPreviewKind(getFileExtension(filename), textExtensions);
+  return getExtensionPreviewKind(getPreviewExtension(filename), textExtensions);
 }
 
 /** The preview a format calls for, given as its extension. */
@@ -299,12 +403,23 @@ export function getDetectedPreview(
     const unlisted = !target.extension && (target.kind === 'video' || target.kind === 'audio');
     return unlisted && !canPlayType(getMimeEssence(target.contentType ?? '')) ? null : target;
   };
-  const fromBytes = renders(getExtensionPreview(detected.extension, textExtensions));
-  const generic = GENERIC_DETECTIONS.includes(getMimeEssence(detected.mime));
+  const mime = getMimeEssence(detected.mime);
+  const detectedFormat = CONTENT_TYPE_EXTENSIONS[mime];
+  const fromBytes =
+    renders(getExtensionPreview(detected.extension, textExtensions)) ??
+    (detectedFormat ? renders(getExtensionPreview(detectedFormat, textExtensions)) : null);
+  const stored = renders(getContentTypePreview(detected.contentType, textExtensions));
+  // Only refine structured text with a compatible document type. A stale
+  // PDF header on JSON, for example, shouldn't override the detected bytes.
+  const refine =
+    (mime === 'application/json' &&
+      ['cityjson', 'geojson', 'gltf', 'jws', 'ipynb'].includes(stored?.extension ?? '')) ||
+    (['application/xml', 'text/xml'].includes(mime) &&
+      ['bpmn', 'icml', 'idms', 'inx', 'xfl', 'gpx', 'kml', 'fb2', 'svg'].includes(
+        stored?.extension ?? ''
+      ));
   const target =
-    (!generic && fromBytes) ||
-    renders(getContentTypePreview(detected.contentType, textExtensions)) ||
-    fromBytes;
+    GENERIC_DETECTIONS.includes(mime) || refine ? (stored ?? fromBytes) : (fromBytes ?? stored);
   return (
     target && {
       ...target,

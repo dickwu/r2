@@ -1,0 +1,61 @@
+diff --git a/dist/FragmentsModels/src/lod/lod-node-material.mjs b/dist/FragmentsModels/src/lod/lod-node-material.mjs
+index 1d2bbad6b3548c0eabcf8a5f3b7f07c0838fc87d..ea4a17029c3fd679e5179d2ec081c8a3ce81758f 100644
+--- a/dist/FragmentsModels/src/lod/lod-node-material.mjs
++++ b/dist/FragmentsModels/src/lod/lod-node-material.mjs
+@@ -3,7 +3,7 @@ var __defNormalProp = (obj, key, value) => key in obj ? __defProp(obj, key, { en
+ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "symbol" ? key + "" : key, value);
+ import * as THREE from "three";
+ import { trackGhostOpacity, classicGhostOpacity } from "../model/ghost-opacity.mjs";
+-const NodeMaterialBase = THREE.NodeMaterial ?? class {
++const NodeMaterialBase = Reflect.get(THREE, "NodeMaterial") ?? class {
+ };
+ class LodNodeMaterial extends NodeMaterialBase {
+   constructor(parameters) {
+@@ -16,7 +16,7 @@ class LodNodeMaterial extends NodeMaterialBase {
+     /** The output with the ghost, built the first time the ghost is turned on. */
+     __publicField(this, "_ghostOutput", null);
+     __publicField(this, "_buildGhostOutput", null);
+-    const T = THREE.TSL;
++    const T = Reflect.get(THREE, "TSL");
+     const {
+       uniform,
+       attribute,
+diff --git a/dist/FragmentsModels/src/model/material-manager.mjs b/dist/FragmentsModels/src/model/material-manager.mjs
+index 90ea54610b2fc38df54a782de334df150570a66a..fc0af0bc581e1e7626adfb4bf26a90ca52a837e1 100644
+--- a/dist/FragmentsModels/src/model/material-manager.mjs
++++ b/dist/FragmentsModels/src/model/material-manager.mjs
+@@ -11,7 +11,7 @@ import { CRC } from "../utils/misc/crc.mjs";
+ import { LodMaterial } from "../lod/lod-material.mjs";
+ import { LodNodeMaterial } from "../lod/lod-node-material.mjs";
+ const GHOST_TEX_WIDTH = 2048;
+-const isWebGPUBuild = () => typeof THREE.WebGPURenderer === "function";
++const isWebGPUBuild = () => typeof Reflect.get(THREE, "WebGPURenderer") === "function";
+ class MaterialManager {
+   constructor() {
+     __publicField(this, "list", new DataMap());
+@@ -437,8 +437,8 @@ class MaterialManager {
+    * capture does for its translucent phase; an opaque shell writes it as is.
+    */
+   setupFaceMrt(material) {
+-    const tsl = THREE.TSL;
+-    if (!(tsl == null ? void 0 : tsl.output) || !THREE.MRTNode) return;
++    const tsl = Reflect.get(THREE, "TSL");
++    if (!(tsl == null ? void 0 : tsl.output) || !Reflect.get(THREE, "MRTNode")) return;
+     material.mrtNode = targetAwareMRT({
+       output: tsl.output,
+       face: tsl.vec4(tsl.attribute("color", "vec3"), 0)
+diff --git a/dist/FragmentsModels/src/model/shell-layer-nodes.mjs b/dist/FragmentsModels/src/model/shell-layer-nodes.mjs
+index 08b03238d9f47df3d7ba5a3cf95988070550eb25..d74609c5381cfd70f533489ad5902a124473d475 100644
+--- a/dist/FragmentsModels/src/model/shell-layer-nodes.mjs
++++ b/dist/FragmentsModels/src/model/shell-layer-nodes.mjs
+@@ -1,8 +1,8 @@
+ import * as THREE from "three";
+ import { trackGhostOpacity, classicGhostOpacity } from "./ghost-opacity.mjs";
+ const layerTsl = () => {
+-  const tsl = THREE.TSL;
+-  const canRun = typeof THREE.WebGPURenderer === "function" && tsl && typeof tsl.Fn === "function" && typeof tsl.textureLoad === "function" && typeof tsl.vertexStage === "function";
++  const tsl = Reflect.get(THREE, "TSL");
++  const canRun = typeof Reflect.get(THREE, "WebGPURenderer") === "function" && tsl && typeof tsl.Fn === "function" && typeof tsl.textureLoad === "function" && typeof tsl.vertexStage === "function";
+   return canRun ? tsl : null;
+ };
+ const standIn = (format, bytes) => {

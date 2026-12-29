@@ -1,0 +1,13 @@
+diff --git a/dist/ifcRuntime.js b/dist/ifcRuntime.js
+index fd52888f431138c66ebe70cfed26275b6150fdf3..f92d0be684745576f0b07a2b0eec199a5aa72bd3 100644
+--- a/dist/ifcRuntime.js
++++ b/dist/ifcRuntime.js
+@@ -35,7 +35,7 @@ export async function renderIfc(buffer, target, context, options) {
+     if (typeof Worker === "undefined")
+         throw new Error("IFC preview requires Web Workers");
+     const assetBase = new URL(String(options.assetBaseUrl ?? "/file-viewer/vendor/ifc/"), target.ownerDocument.baseURI);
+-    if (!/^https?:$/.test(assetBase.protocol))
++    if (!/^https?:$/.test(assetBase.protocol) && !assetBase.href.startsWith("tauri://localhost/file-viewer/vendor/ifc/"))
+         throw new Error("IFC assets must use a local HTTP(S) asset directory");
+     if (!assetBase.pathname.endsWith("/"))
+         assetBase.pathname += "/";

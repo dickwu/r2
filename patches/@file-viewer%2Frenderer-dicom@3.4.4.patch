@@ -1,0 +1,15 @@
+diff --git a/dist/dicom.js b/dist/dicom.js
+index bb6834bfdccc3cfad21f0554553aa096f02a7980..5941c98ab33206d0a5674f5fbcc9a3e5ed020842 100644
+--- a/dist/dicom.js
++++ b/dist/dicom.js
+@@ -99640,8 +99640,8 @@ var qOe = {
+     const e = j6();
+     e.workerRegistry[IB] || (x6(), pc("dicomfile", N3.loadImageFromNaturalizedMetadata), e.registerWorker(IB, () => new Worker(new URL(
+       /* @vite-ignore */
+-      new URL("decode-worker.js", import.meta.url).href,
+-      "" + import.meta.url
++      new URL("decode-worker.js", import.meta.url).pathname,
++      document.baseURI
+     ), { type: "module" }), { maxWorkerInstances: Oz(t) })), TB = !0;
+   }
+ }, Or = (t, e, n, r) => {

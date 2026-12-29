@@ -914,6 +914,7 @@
     "needCreds": "生成签名 URL 需要 S3 凭据，请在账户设置中配置。",
     "noUrl": "无法生成文件 URL",
     "noPreviewType": "此文件类型无法预览",
+    "binaryLimit": "二进制预览仅支持不超过 {{size}} 的文件",
     "largeHint": "预览会将整个文件（{{size}}）下载到内存中",
     "loadPreview": "加载预览",
     "ffmpegMissing": "未找到 ffmpeg",

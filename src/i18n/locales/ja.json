@@ -914,6 +914,7 @@
     "needCreds": "署名付き URL には S3 の認証情報が必要です。アカウント設定で構成してください。",
     "noUrl": "ファイルの URL を生成できません",
     "noPreviewType": "このファイル形式はプレビューできません",
+    "binaryLimit": "バイナリプレビューの上限は {{size}} です。",
     "largeHint": "プレビューするとファイル全体（{{size}}）をメモリにダウンロードします",
     "loadPreview": "プレビューを読み込む",
     "ffmpegMissing": "ffmpeg が見つかりません",

@@ -966,6 +966,7 @@
     "needCreds": "S3 credentials required for signed URL. Configure in Account Settings.",
     "noUrl": "Unable to generate file URL",
     "noPreviewType": "No preview available for this file type",
+    "binaryLimit": "Binary preview supports files up to {{size}}.",
     "largeHint": "Previewing downloads the whole file ({{size}}) into memory",
     "loadPreview": "Load preview",
     "ffmpegMissing": "ffmpeg not found",
