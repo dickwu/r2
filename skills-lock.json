@@ -1,8 +1,8 @@
 {
   "skills": {
     "tauri-connector": {
-      "commit": "114692cd5c9096ab5ada77437c657d6037ea9436",
-      "computedHash": "bc86ba01792faf8ad23c28a2911080e0552e5240c4cf977833bd00769f483400",
+      "commit": "ed8000998dd2f5ac98c9965699bf19ec8a46b71b",
+      "computedHash": "33e7b7c7f922f67fa09321edfcd6457157ebe146804a55b9bc4c2dcd0e482dfc",
       "skillPath": "skill/SKILL.md",
       "source": "dickwu/tauri-connector",
       "sourceType": "github"
